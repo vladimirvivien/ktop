@@ -15,6 +15,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/vladimirvivien/ktop/application"
+	"github.com/vladimirvivien/ktop/application/btui"
 	"github.com/vladimirvivien/ktop/application/headless"
 	"github.com/vladimirvivien/ktop/application/tui"
 	"github.com/vladimirvivien/ktop/buildinfo"
@@ -71,6 +72,8 @@ type ktopCmdOptions struct {
 	// UI appearance configuration
 	theme     string
 	colorMode string
+	uiEngine  string
+	demoMode  bool
 
 	// Logging configuration
 	logLevel  string
@@ -127,6 +130,8 @@ func NewKtopCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.theme, "theme", "auto", "UI color theme (auto, dark, light, ansi, monochrome)")
 	cmd.Flags().StringVar(&o.colorMode, "color-mode", "auto", "Terminal color depth override (auto, truecolor, 256, 16, none)")
 	cmd.Flags().StringVar(&o.page, "page", "overview", "Initial TUI page to display (overview, workloads)")
+	cmd.Flags().StringVar(&o.uiEngine, "ui", "v1", "TUI renderer engine: v1 (default) or v2 (Bubble Tea v2 Overview POC)")
+	cmd.Flags().BoolVar(&o.demoMode, "demo", false, "Run --ui=v2 Overview POC with synthetic live telemetry (no cluster required)")
 
 	// Headless / non-interactive flags
 	cmd.Flags().BoolVar(&o.noui, "noui", false, "Disable interactive terminal UI and write structured output to stdout")
@@ -399,6 +404,30 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 	}
 	o.page = normalizedPage
 
+	uiEngine := strings.ToLower(strings.TrimSpace(o.uiEngine))
+	if uiEngine == "" {
+		uiEngine = "v1"
+	}
+	if uiEngine != "v1" && uiEngine != "v2" {
+		return WrapExitError(ExitInvalidFlags, fmt.Errorf("invalid --ui value %q: must be v1 or v2", o.uiEngine))
+	}
+
+	// Clusterless --ui=v2 --demo shortcut for instant visual prototyping.
+	if !o.noui && uiEngine == "v2" && o.demoMode {
+		runner, err := btui.NewRunner(ctx, nil, nil, btui.Options{
+			Theme:     o.theme,
+			Namespace: "all",
+			DemoMode:  true,
+		})
+		if err != nil {
+			return WrapExitError(ExitGeneralError, err)
+		}
+		if err := runner.Run(ctx); err != nil {
+			return WrapExitError(ExitGeneralError, err)
+		}
+		return nil
+	}
+
 	k8sC, err := k8s.New(o.kubeFlags)
 	if err != nil {
 		slog.Error("kubernetes client creation failed", "error", err)
@@ -467,6 +496,28 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 				return WrapExitError(ExitCollectionTimeout, err)
 			}
 			return WrapExitError(ExitK8sConnectError, err)
+		}
+	} else if uiEngine == "v2" {
+		nsLabel := o.namespace
+		if nsLabel == "" && o.kubeFlags.Namespace != nil && *o.kubeFlags.Namespace != "" {
+			nsLabel = *o.kubeFlags.Namespace
+		}
+		if nsLabel == "" || nsLabel == k8s.AllNamespaces {
+			nsLabel = "all"
+		}
+		runner, err = btui.NewRunner(runCtx, k8sC, metricsSource, btui.Options{
+			Theme:         o.theme,
+			Namespace:     nsLabel,
+			WarmupTimeout: warmupTimeout,
+		})
+		if err != nil {
+			if isTimeoutError(err) {
+				return WrapExitError(ExitCollectionTimeout, err)
+			}
+			if strings.Contains(err.Error(), "authorized") || strings.Contains(err.Error(), "failed to list") {
+				return WrapExitError(ExitK8sConnectError, err)
+			}
+			return WrapExitError(ExitGeneralError, err)
 		}
 	} else {
 		// Process column options for TUI mode

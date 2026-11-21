@@ -1,0 +1,443 @@
+package bt
+
+import (
+	"image/color"
+	"math"
+	"strings"
+
+	"charm.land/lipgloss/v2"
+)
+
+// Braille bit masks indexed by [col 0..1][row 0..3] from top to bottom.
+var brailleBit = [2][4]rune{
+	{0x01, 0x02, 0x04, 0x40},
+	{0x08, 0x10, 0x20, 0x80},
+}
+
+// OverlaySeries represents an individual line trace rendered when overlay mode is active.
+type OverlaySeries struct {
+	Label  string
+	Values []float64
+	Color  color.Color
+}
+
+// AreaChartOpts configures a multi-row braille area/overlay chart.
+type AreaChartOpts struct {
+	Width       int
+	Height      int
+	MaxValue    float64 // 0 enables auto-scaling from series data
+	YTopLabel   string
+	YMidLabel   string
+	YBotLabel   string
+	XStartLabel string
+	XEndLabel   string
+	Overlays    []OverlaySeries
+}
+
+// RenderAreaChart renders a high-resolution 2x4 sub-cell braille area graph with
+// vertical thermal coloring, Y-axis labels, and optional per-node overlay traces.
+func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
+	w := max(opts.Width, 10)
+	h := max(opts.Height, 2)
+
+	axisW := 6 // e.g. "100% ┤"
+	showAxis := w >= 22 && h >= 3
+	if !showAxis {
+		axisW = 0
+	}
+
+	hasXAxis := h >= 4
+	plotH := h
+	if hasXAxis {
+		plotH = h - 1
+	}
+	plotW := max(1, w-axisW)
+
+	maxVal := opts.MaxValue
+	if maxVal <= 0 {
+		maxVal = maxSeriesValue(values, opts.Overlays)
+		if maxVal <= 0 {
+			maxVal = 100
+		}
+	}
+
+	subCols := plotW * 2
+	subRows := plotH * 4
+
+	var lines []string
+	axisStyle := theme.StyleFG(theme.Subtle)
+	if theme.Monochrome {
+		axisStyle = lipgloss.NewStyle().Faint(true)
+	}
+
+	if len(opts.Overlays) > 0 {
+		// Multi-series line overlay mode (per-node curves).
+		cellMasks := make([][]rune, plotH)
+		cellColors := make([][]color.Color, plotH)
+		for r := 0; r < plotH; r++ {
+			cellMasks[r] = make([]rune, plotW)
+			cellColors[r] = make([]color.Color, plotW)
+		}
+
+		for sIdx, ov := range opts.Overlays {
+			resampled := resampleSeries(ov.Values, subCols)
+			colColor := ov.Color
+			if colColor == nil {
+				colColor = theme.NodePalette[sIdx%len(theme.NodePalette)]
+			}
+			prevY := -1
+			for sx := 0; sx < subCols; sx++ {
+				v := math.Max(0, math.Min(maxVal, resampled[sx]))
+				sy := subRows - 1 - int(math.Round((v/maxVal)*float64(subRows-1)))
+				sy = clampInt(sy, 0, subRows-1)
+				setBrailleDot(cellMasks, cellColors, sx, sy, colColor)
+				if prevY >= 0 && prevY != sy {
+					step := 1
+					if prevY > sy {
+						step = -1
+					}
+					for y := prevY + step; y != sy; y += step {
+						setBrailleDot(cellMasks, cellColors, sx, y, colColor)
+					}
+				}
+				prevY = sy
+			}
+		}
+
+		for r := 0; r < plotH; r++ {
+			var row strings.Builder
+			if showAxis {
+				row.WriteString(renderAxisPrefix(axisStyle, r, plotH, opts.YTopLabel, opts.YMidLabel, opts.YBotLabel))
+			}
+			for c := 0; c < plotW; c++ {
+				mask := cellMasks[r][c]
+				if mask == 0 {
+					row.WriteByte(' ')
+				} else {
+					row.WriteString(theme.StyleFG(cellColors[r][c]).Render(string(0x2800 | mask)))
+				}
+			}
+			lines = append(lines, row.String())
+		}
+	} else {
+		// Filled thermal braille mountain chart (btop style).
+		resampled := resampleSeries(values, subCols)
+		grid := make([][]rune, plotH)
+		for r := 0; r < plotH; r++ {
+			grid[r] = make([]rune, plotW)
+		}
+
+		for sx := 0; sx < subCols; sx++ {
+			v := math.Max(0, math.Min(maxVal, resampled[sx]))
+			if v <= 0 {
+				continue
+			}
+			fillDots := int(math.Round((v / maxVal) * float64(subRows)))
+			if fillDots == 0 && v > 0 {
+				fillDots = 1
+			}
+			topSY := clampInt(subRows-fillDots, 0, subRows-1)
+			for sy := topSY; sy < subRows; sy++ {
+				cr := sy / 4
+				cc := sx / 2
+				grid[cr][cc] |= brailleBit[sx%2][sy%4]
+			}
+		}
+
+		for r := 0; r < plotH; r++ {
+			var row strings.Builder
+			if showAxis {
+				row.WriteString(renderAxisPrefix(axisStyle, r, plotH, opts.YTopLabel, opts.YMidLabel, opts.YBotLabel))
+			}
+			heightRatio := 1.0 - float64(r)/float64(max(1, plotH-1))
+			if plotH == 1 {
+				heightRatio = 0.5
+			}
+			rowStyle := theme.StyleFG(theme.ThermalColor(heightRatio))
+			var cells strings.Builder
+			for c := 0; c < plotW; c++ {
+				if grid[r][c] == 0 {
+					cells.WriteByte(' ')
+				} else {
+					cells.WriteRune(0x2800 | grid[r][c])
+				}
+			}
+			row.WriteString(rowStyle.Render(cells.String()))
+			lines = append(lines, row.String())
+		}
+	}
+
+	if hasXAxis {
+		lines = append(lines, renderXAxisLine(theme, axisStyle, showAxis, axisW, plotW, opts.XStartLabel, opts.XEndLabel, opts.Overlays))
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+// MirrorChartOpts configures a btop-style mirrored dual-series braille chart
+// where topSeries grows upward and bottomSeries grows downward from a shared center axis.
+type MirrorChartOpts struct {
+	Width       int
+	Height      int
+	TopColor    color.Color
+	BottomColor color.Color
+	TopLabel    string
+	BottomLabel string
+}
+
+// RenderMirrorChart renders two complementary rates (e.g., Network RX/TX or Disk Read/Write)
+// mirrored vertically across a subtle centerline.
+func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts MirrorChartOpts) string {
+	w := max(opts.Width, 10)
+	h := max(opts.Height, 2)
+
+	topH := h / 2
+	botH := h - topH
+	if topH == 0 {
+		topH = 1
+		botH = 0
+	}
+
+	labelW := 4 // "RX │" or "RD │"
+	showLabels := w >= 18
+	if !showLabels {
+		labelW = 0
+	}
+	plotW := max(1, w-labelW)
+	subCols := plotW * 2
+
+	topMax := maxFloat(topSeries)
+	botMax := maxFloat(bottomSeries)
+	sharedMax := math.Max(topMax, botMax)
+	if sharedMax <= 0 {
+		sharedMax = 1
+	}
+
+	topResampled := resampleSeries(topSeries, subCols)
+	botResampled := resampleSeries(bottomSeries, subCols)
+
+	topStyle := theme.StyleFG(opts.TopColor)
+	botStyle := theme.StyleFG(opts.BottomColor)
+	axisStyle := theme.StyleFG(theme.Subtle)
+	if theme.Monochrome {
+		axisStyle = lipgloss.NewStyle().Faint(true)
+	}
+
+	var lines []string
+
+	// Top half: grows upward from the bottom of topH.
+	topSubRows := topH * 4
+	topGrid := make([][]rune, topH)
+	for r := 0; r < topH; r++ {
+		topGrid[r] = make([]rune, plotW)
+	}
+	for sx := 0; sx < subCols; sx++ {
+		v := math.Max(0, topResampled[sx])
+		if v <= 0 {
+			continue
+		}
+		dots := int(math.Round((v / sharedMax) * float64(topSubRows)))
+		if dots == 0 {
+			dots = 1
+		}
+		startSY := clampInt(topSubRows-dots, 0, topSubRows-1)
+		for sy := startSY; sy < topSubRows; sy++ {
+			topGrid[sy/4][sx/2] |= brailleBit[sx%2][sy%4]
+		}
+	}
+	for r := 0; r < topH; r++ {
+		var row strings.Builder
+		if showLabels {
+			if r == 0 {
+				row.WriteString(topStyle.Bold(true).Render(padLeft(opts.TopLabel, 2)) + axisStyle.Render(" ┤"))
+			} else {
+				row.WriteString(axisStyle.Render("   │"))
+			}
+		}
+		var cells strings.Builder
+		for c := 0; c < plotW; c++ {
+			if topGrid[r][c] == 0 {
+				cells.WriteByte(' ')
+			} else {
+				cells.WriteRune(0x2800 | topGrid[r][c])
+			}
+		}
+		row.WriteString(topStyle.Render(cells.String()))
+		lines = append(lines, row.String())
+	}
+
+	// Bottom half: grows downward from the top of botH.
+	if botH > 0 {
+		botSubRows := botH * 4
+		botGrid := make([][]rune, botH)
+		for r := 0; r < botH; r++ {
+			botGrid[r] = make([]rune, plotW)
+		}
+		for sx := 0; sx < subCols; sx++ {
+			v := math.Max(0, botResampled[sx])
+			if v <= 0 {
+				continue
+			}
+			dots := int(math.Round((v / sharedMax) * float64(botSubRows)))
+			if dots == 0 {
+				dots = 1
+			}
+			endSY := clampInt(dots, 1, botSubRows)
+			for sy := 0; sy < endSY; sy++ {
+				botGrid[sy/4][sx/2] |= brailleBit[sx%2][sy%4]
+			}
+		}
+		for r := 0; r < botH; r++ {
+			var row strings.Builder
+			if showLabels {
+				if r == botH-1 {
+					row.WriteString(botStyle.Bold(true).Render(padLeft(opts.BottomLabel, 2)) + axisStyle.Render(" ┤"))
+				} else {
+					row.WriteString(axisStyle.Render("   │"))
+				}
+			}
+			var cells strings.Builder
+			for c := 0; c < plotW; c++ {
+				if botGrid[r][c] == 0 {
+					cells.WriteByte(' ')
+				} else {
+					cells.WriteRune(0x2800 | botGrid[r][c])
+				}
+			}
+			row.WriteString(botStyle.Render(cells.String()))
+			lines = append(lines, row.String())
+		}
+	}
+
+	return strings.Join(lines, "\n")
+}
+
+func renderAxisPrefix(style lipgloss.Style, row, plotH int, topLbl, midLbl, botLbl string) string {
+	switch {
+	case row == 0:
+		return style.Render(padLeft(topLbl, 4) + " ┤")
+	case row == plotH-1:
+		return style.Render(padLeft(botLbl, 4) + " ┤")
+	case plotH >= 4 && row == plotH/2:
+		return style.Render(padLeft(midLbl, 4) + " ┤")
+	default:
+		return style.Render("     │")
+	}
+}
+
+func renderXAxisLine(theme Theme, axisStyle lipgloss.Style, showAxis bool, axisW, plotW int, startLbl, endLbl string, overlays []OverlaySeries) string {
+	var b strings.Builder
+	if showAxis {
+		b.WriteString(axisStyle.Render("     └"))
+	}
+
+	if len(overlays) > 0 {
+		var legendParts []string
+		for i, ov := range overlays {
+			c := ov.Color
+			if c == nil {
+				c = theme.NodePalette[i%len(theme.NodePalette)]
+			}
+			legendParts = append(legendParts, theme.StyleFG(c).Render("● "+ov.Label))
+		}
+		legend := " " + strings.Join(legendParts, "  ")
+		b.WriteString(FitLine(legend, plotW))
+		return b.String()
+	}
+
+	if startLbl == "" && endLbl == "" {
+		b.WriteString(axisStyle.Render(strings.Repeat("─", plotW)))
+		return b.String()
+	}
+
+	leftSeg := ""
+	if startLbl != "" {
+		leftSeg = " " + startLbl + " "
+	}
+	rightSeg := ""
+	if endLbl != "" {
+		rightSeg = " " + endLbl
+	}
+	rem := plotW - len(leftSeg) - len(rightSeg)
+	if rem < 1 {
+		b.WriteString(axisStyle.Render(strings.Repeat("─", plotW)))
+		return b.String()
+	}
+	b.WriteString(axisStyle.Render(leftSeg + strings.Repeat("─", rem) + rightSeg))
+	return b.String()
+}
+
+func setBrailleDot(masks [][]rune, colors [][]color.Color, sx, sy int, c color.Color) {
+	cr := sy / 4
+	cc := sx / 2
+	if cr < 0 || cr >= len(masks) || cc < 0 || cc >= len(masks[cr]) {
+		return
+	}
+	masks[cr][cc] |= brailleBit[sx%2][sy%4]
+	colors[cr][cc] = c
+}
+
+func resampleSeries(src []float64, targetLen int) []float64 {
+	out := make([]float64, targetLen)
+	if len(src) == 0 || targetLen <= 0 {
+		return out
+	}
+	if len(src) == 1 {
+		// Right-align single sample so live stream flows right-to-left.
+		out[targetLen-1] = src[0]
+		return out
+	}
+	if len(src) < targetLen {
+		// Right-align partial buffer while warming up, interpolating smoothly across filled portion.
+		offset := targetLen - len(src)
+		copy(out[offset:], src)
+		return out
+	}
+	// Linear interpolation across the full window.
+	scale := float64(len(src)-1) / float64(targetLen-1)
+	for i := 0; i < targetLen; i++ {
+		pos := float64(i) * scale
+		lo := int(math.Floor(pos))
+		hi := min(lo+1, len(src)-1)
+		frac := pos - float64(lo)
+		out[i] = src[lo]*(1-frac) + src[hi]*frac
+	}
+	return out
+}
+
+func maxSeriesValue(values []float64, overlays []OverlaySeries) float64 {
+	m := maxFloat(values)
+	for _, ov := range overlays {
+		if om := maxFloat(ov.Values); om > m {
+			m = om
+		}
+	}
+	return m
+}
+
+func maxFloat(vals []float64) float64 {
+	var m float64
+	for _, v := range vals {
+		if v > m {
+			m = v
+		}
+	}
+	return m
+}
+
+func padLeft(s string, width int) string {
+	if len(s) >= width {
+		return s[:width]
+	}
+	return strings.Repeat(" ", width-len(s)) + s
+}
+
+func clampInt(v, lo, hi int) int {
+	if v < lo {
+		return lo
+	}
+	if v > hi {
+		return hi
+	}
+	return v
+}
