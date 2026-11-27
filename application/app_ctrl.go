@@ -90,9 +90,10 @@ func New(k8sC *k8s.Client, metricsSource metrics.MetricsSource) *Application {
 		navStack:      NewNavigationStack(),
 	}
 
-	// Initialize API health tracker with persistent toast callback
+	// Initialize API health tracker with persistent toast callback.
+	// onStateChange runs outside APIHealthTracker.mu and off the UI goroutine,
+	// so QueueUpdateDraw cannot invert locks with UI draws reading IsAPIDisconnected.
 	app.apiHealthTracker = health.NewAPIHealthTracker(func(state health.APIState, msg string) {
-		// Use QueueUpdateDraw to safely update UI from callback
 		tapp.QueueUpdateDraw(func() {
 			switch state {
 			case health.APIHealthy:
@@ -551,6 +552,12 @@ func (app *Application) handleInputEvent(event *tcell.EventKey) *tcell.EventKey 
 			app.panel.handleToastEsc()
 			return nil // Consume the event
 		}
+		if event.Key() == tcell.KeyRune && (event.Rune() == 'R' || event.Rune() == 'r') {
+			if app.IsAPIDisconnected() {
+				go app.apiHealthTracker.TryReconnect()
+				return nil
+			}
+		}
 		return event // Pass other keys through
 	}
 
@@ -655,9 +662,9 @@ func (app *Application) handleInputEvent(event *tcell.EventKey) *tcell.EventKey 
 	}
 
 	// Handle 'R' key for reconnecting when API is disconnected
-	if event.Key() == tcell.KeyRune && (event.Rune() == 'R' || event.Rune() == 'r') {
+	if !app.isFilterEditing() && event.Key() == tcell.KeyRune && (event.Rune() == 'R' || event.Rune() == 'r') {
 		if app.IsAPIDisconnected() {
-			app.apiHealthTracker.TryReconnect()
+			go app.apiHealthTracker.TryReconnect()
 			return nil
 		}
 	}

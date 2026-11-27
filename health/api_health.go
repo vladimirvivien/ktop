@@ -2,6 +2,7 @@ package health
 
 import (
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -88,7 +89,6 @@ func (h *APIHealthTracker) SetOnTryReconnect(callback func()) {
 // ReportSuccess should be called when an API operation succeeds
 func (h *APIHealthTracker) ReportSuccess() {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 
 	h.lastSuccessTime = time.Now()
 	h.lastError = nil
@@ -102,6 +102,7 @@ func (h *APIHealthTracker) ReportSuccess() {
 	// If already healthy, just reset consecutive counter and return
 	if h.state == APIHealthy {
 		h.consecutiveOK = h.requiredConsecOK // Keep it at max
+		h.mu.Unlock()
 		return
 	}
 
@@ -110,6 +111,7 @@ func (h *APIHealthTracker) ReportSuccess() {
 	if !h.lastErrorTime.IsZero() && time.Since(h.lastErrorTime) < h.minUnhealthyTime {
 		// Too soon after last error - don't count this success
 		// This prevents flapping from cached responses
+		h.mu.Unlock()
 		return
 	}
 
@@ -118,16 +120,28 @@ func (h *APIHealthTracker) ReportSuccess() {
 
 	// Require multiple consecutive successes before declaring healthy
 	// This prevents flapping when connection is unstable
+	var (
+		stateCb   func(APIState, string)
+		healthyCb func()
+		restored  bool
+	)
 	if h.consecutiveOK >= h.requiredConsecOK {
 		h.state = APIHealthy
 		h.retryCount = 0
 		h.consecutiveOK = h.requiredConsecOK
+		stateCb = h.onStateChange
+		healthyCb = h.onHealthy
+		restored = true
+	}
+	h.mu.Unlock()
 
-		if h.onStateChange != nil {
-			h.onStateChange(APIHealthy, "API connection restored")
+	if restored {
+		slog.Info("kubernetes API connection restored")
+		if stateCb != nil {
+			stateCb(APIHealthy, "API connection restored")
 		}
-		if h.onHealthy != nil {
-			h.onHealthy()
+		if healthyCb != nil {
+			healthyCb()
 		}
 	}
 }
@@ -135,11 +149,11 @@ func (h *APIHealthTracker) ReportSuccess() {
 // ReportError should be called when an API operation fails
 func (h *APIHealthTracker) ReportError(err error) {
 	h.mu.Lock()
-	defer h.mu.Unlock()
 
 	// Already disconnected, don't process more errors or update timestamps
 	// This allows recovery when server comes back online
 	if h.state == APIDisconnected {
+		h.mu.Unlock()
 		return
 	}
 
@@ -147,34 +161,55 @@ func (h *APIHealthTracker) ReportError(err error) {
 	h.lastErrorTime = time.Now()
 	h.consecutiveOK = 0 // Reset consecutive success counter on any error
 
+	var (
+		stateCb        func(APIState, string)
+		notifyState    APIState
+		notifyMsg      string
+		shouldNotify   bool
+		disconnectedCb func()
+		retryCount     int
+	)
+
 	// First error - transition to unhealthy
 	if h.state == APIHealthy {
 		h.state = APIUnhealthy
 		h.retryCount = 1
-		if h.onStateChange != nil {
-			h.onStateChange(APIUnhealthy, "API connection lost. Retrying...")
-		}
+		retryCount = h.retryCount
+		stateCb = h.onStateChange
+		notifyState = APIUnhealthy
+		notifyMsg = "API connection lost. Retrying..."
+		shouldNotify = stateCb != nil
 		h.scheduleRetry()
 	} else if h.state == APIUnhealthy {
 		h.retryCount++
+		retryCount = h.retryCount
 		if h.retryCount > h.maxRetries {
 			h.state = APIDisconnected
-			if h.onStateChange != nil {
-				h.onStateChange(APIDisconnected, "API disconnected. Press R to reconnect")
-			}
-			if h.onDisconnected != nil {
-				h.onDisconnected()
-			}
+			stateCb = h.onStateChange
+			notifyState = APIDisconnected
+			notifyMsg = "API disconnected. Press R to reconnect"
+			shouldNotify = stateCb != nil
+			disconnectedCb = h.onDisconnected
 		} else {
-			if h.onStateChange != nil {
-				h.onStateChange(APIUnhealthy, fmt.Sprintf("Reconnecting... (%d/%d)", h.retryCount, h.maxRetries))
-			}
+			stateCb = h.onStateChange
+			notifyState = APIUnhealthy
+			notifyMsg = fmt.Sprintf("Reconnecting... (%d/%d)", h.retryCount, h.maxRetries)
+			shouldNotify = stateCb != nil
 			h.scheduleRetry()
 		}
 	}
+	h.mu.Unlock()
+
+	slog.Warn("kubernetes API health check error", "state", notifyState.String(), "retry", retryCount, "error", err)
+	if shouldNotify {
+		stateCb(notifyState, notifyMsg)
+	}
+	if disconnectedCb != nil {
+		disconnectedCb()
+	}
 }
 
-// scheduleRetry sets up the next retry with exponential backoff
+// scheduleRetry sets up the next retry with exponential backoff (caller must hold h.mu).
 func (h *APIHealthTracker) scheduleRetry() {
 	// Cancel existing timer
 	if h.retryTimer != nil {
@@ -186,17 +221,26 @@ func (h *APIHealthTracker) scheduleRetry() {
 
 	h.retryTimer = time.AfterFunc(backoff, func() {
 		h.mu.Lock()
+		var (
+			cb  func(APIState, string)
+			msg string
+		)
 		if h.state == APIUnhealthy && h.onStateChange != nil {
 			remaining := h.maxRetries - h.retryCount
 			if remaining > 0 {
-				h.onStateChange(APIUnhealthy, fmt.Sprintf("Retry in %v... (%d left)", backoff, remaining))
+				cb = h.onStateChange
+				msg = fmt.Sprintf("Retry in %v... (%d left)", backoff, remaining)
 			}
 		}
 		h.mu.Unlock()
+
+		if cb != nil {
+			cb(APIUnhealthy, msg)
+		}
 	})
 }
 
-// TryReconnect attempts to reconnect when in disconnected state (called when user presses 'R')
+// TryReconnect attempts to reconnect when in disconnected state (called when user presses 'R').
 func (h *APIHealthTracker) TryReconnect() {
 	h.mu.Lock()
 
@@ -210,15 +254,15 @@ func (h *APIHealthTracker) TryReconnect() {
 	h.lastError = nil
 	h.lastErrorTime = time.Time{} // Reset error time to allow immediate recovery
 
-	if h.onStateChange != nil {
-		h.onStateChange(APIUnhealthy, "Reconnecting...")
-	}
-
-	// Capture callback before releasing lock
+	// Capture callbacks before releasing lock to avoid deadlock with QueueUpdateDraw/UI readers.
+	stateCb := h.onStateChange
 	reconnectCallback := h.onTryReconnect
 	h.mu.Unlock()
 
-	// Trigger immediate health check (outside lock to avoid deadlock)
+	if stateCb != nil {
+		stateCb(APIUnhealthy, "Reconnecting...")
+	}
+
 	if reconnectCallback != nil {
 		go reconnectCallback()
 	}

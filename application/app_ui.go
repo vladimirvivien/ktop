@@ -258,15 +258,16 @@ func (p *appPanel) showToast(message string, level ui.ToastLevel, duration time.
 
 // showToastWithButtons displays a toast notification with buttons
 func (p *appPanel) showToastWithButtons(message string, level ui.ToastLevel, duration time.Duration, buttons []string) string {
-	p.toastMutex.Lock()
-	defer p.toastMutex.Unlock()
-
-	// Dismiss current toast (replace old with new)
-	if p.currentToastID != "" {
-		p.root.RemovePage(p.currentToastID)
-	}
-
 	toastID := fmt.Sprintf("toast-%d", time.Now().UnixNano())
+
+	p.toastMutex.Lock()
+	prevToastID := p.currentToastID
+	p.currentToastID = toastID
+	p.toastMutex.Unlock()
+
+	if prevToastID != "" {
+		p.root.RemovePage(prevToastID)
+	}
 
 	// Create callback that dismisses toast and calls user callback
 	// Run in goroutine to avoid blocking the modal's event handler
@@ -274,7 +275,7 @@ func (p *appPanel) showToastWithButtons(message string, level ui.ToastLevel, dur
 		go func() {
 			// Dismiss toast first
 			p.tviewApp.QueueUpdateDraw(func() {
-				p.dismissToastInternal(toastID)
+				p.dismissToast(toastID)
 			})
 			// Then call the user callback
 			if p.toastButtonCallback != nil {
@@ -294,7 +295,6 @@ func (p *appPanel) showToastWithButtons(message string, level ui.ToastLevel, dur
 
 	// Add to pages with unique ID
 	p.root.AddPage(toastID, toast, true, true)
-	p.currentToastID = toastID
 
 	// Ensure the modal has focus so it can receive key input
 	p.tviewApp.SetFocus(toast)
@@ -304,7 +304,7 @@ func (p *appPanel) showToastWithButtons(message string, level ui.ToastLevel, dur
 		go func() {
 			time.Sleep(duration)
 			p.tviewApp.QueueUpdateDraw(func() {
-				p.dismissToastInternal(toastID)
+				p.dismissToast(toastID)
 			})
 		}()
 	}
@@ -312,29 +312,29 @@ func (p *appPanel) showToastWithButtons(message string, level ui.ToastLevel, dur
 	return toastID
 }
 
-// dismissToast removes a toast notification by ID (public, acquires lock)
+// dismissToast removes a toast notification by ID.
 func (p *appPanel) dismissToast(toastID string) {
 	p.toastMutex.Lock()
-	defer p.toastMutex.Unlock()
-	p.dismissToastInternal(toastID)
-}
-
-// dismissToastInternal removes a toast notification by ID (internal, no lock)
-// Must be called from within QueueUpdateDraw or with toastMutex held
-func (p *appPanel) dismissToastInternal(toastID string) {
-	if p.currentToastID == toastID {
-		p.root.RemovePage(toastID)
+	shouldDismiss := toastID != "" && p.currentToastID == toastID
+	if shouldDismiss {
 		p.currentToastID = ""
-		// Switch back to main page
-		p.root.SwitchToPage("main")
-		// Call focus restoration callback to restore proper panel focus
-		// This avoids tview's auto-focus propagation which would focus the first child
-		if p.focusRestorationCallback != nil {
-			p.focusRestorationCallback()
-		} else {
-			// Fallback: focus root (may trigger undesired focus propagation)
-			p.tviewApp.SetFocus(p.root)
-		}
+	}
+	p.toastMutex.Unlock()
+
+	if !shouldDismiss {
+		return
+	}
+
+	p.root.RemovePage(toastID)
+	// Switch back to main page
+	p.root.SwitchToPage("main")
+	// Call focus restoration callback to restore proper panel focus
+	// This avoids tview's auto-focus propagation which would focus the first child
+	if p.focusRestorationCallback != nil {
+		p.focusRestorationCallback()
+	} else {
+		// Fallback: focus root (may trigger undesired focus propagation)
+		p.tviewApp.SetFocus(p.root)
 	}
 }
 
@@ -366,7 +366,7 @@ func (p *appPanel) handleToastEsc() {
 		go func() {
 			// Dismiss toast first
 			p.tviewApp.QueueUpdateDraw(func() {
-				p.dismissToastInternal(toastID)
+				p.dismissToast(toastID)
 			})
 			// Then call the user callback with "Quit"
 			if callback != nil {

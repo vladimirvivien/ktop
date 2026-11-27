@@ -2,6 +2,8 @@ package health
 
 import (
 	"errors"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -317,4 +319,117 @@ func TestAPIHealthTracker_ConcurrentAccess(t *testing.T) {
 			t.Fatal("timeout waiting for concurrent operations")
 		}
 	}
+}
+
+func TestAPIHealthTracker_NoDeadlockAcrossCallbacksAndReaders(t *testing.T) {
+	type uiTask struct {
+		fn   func()
+		done chan struct{}
+	}
+
+	updates := make(chan uiTask)
+	stopUI := make(chan struct{})
+	var uiWG sync.WaitGroup
+
+	var tracker *APIHealthTracker
+	queueUpdateDraw := func(fn func()) {
+		done := make(chan struct{})
+		select {
+		case updates <- uiTask{fn: fn, done: done}:
+			select {
+			case <-done:
+			case <-stopUI:
+			}
+		case <-stopUI:
+		}
+	}
+
+	tracker = NewAPIHealthTracker(func(state APIState, msg string) {
+		queueUpdateDraw(func() {
+			_ = tracker.IsDisconnected()
+			_ = tracker.IsHealthy()
+		})
+	})
+	tracker.mu.Lock()
+	tracker.baseBackoff = 5 * time.Millisecond
+	tracker.minUnhealthyTime = 0
+	tracker.mu.Unlock()
+
+	tracker.SetOnDisconnected(func() {
+		_ = tracker.GetState()
+	})
+	tracker.SetOnHealthy(func() {
+		_ = tracker.GetState()
+	})
+	tracker.SetOnTryReconnect(func() {
+		_ = tracker.IsHealthy()
+	})
+
+	// Simulate the single-threaded tview UI loop continuously polling health
+	// methods while servicing blocking QueueUpdateDraw closures.
+	uiWG.Add(1)
+	go func() {
+		defer uiWG.Done()
+		for {
+			_ = tracker.IsDisconnected()
+			_ = tracker.IsHealthy()
+			_ = tracker.GetStatusMessage()
+			select {
+			case <-stopUI:
+				return
+			case task := <-updates:
+				task.fn()
+				close(task.done)
+			default:
+			}
+		}
+	}()
+
+	var stopReaders atomic.Bool
+	var workers sync.WaitGroup
+
+	for r := 0; r < 4; r++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			for !stopReaders.Load() {
+				_ = tracker.IsDisconnected()
+				_ = tracker.IsHealthy()
+				_ = tracker.GetState()
+			}
+		}()
+	}
+
+	driverDone := make(chan struct{})
+	go func() {
+		defer close(driverDone)
+		for cycle := 0; cycle < 15; cycle++ {
+			for i := 0; i <= 5; i++ {
+				tracker.ReportError(errors.New("transient timeout"))
+			}
+			tracker.TryReconnect()
+			for i := 0; i < 3; i++ {
+				tracker.ReportSuccess()
+			}
+		}
+	}()
+
+	select {
+	case <-driverDone:
+	case <-time.After(3 * time.Second):
+		close(stopUI)
+		stopReaders.Store(true)
+		t.Fatal("deadlock detected between APIHealthTracker mutex, callbacks, and UI readers")
+	}
+
+	stopReaders.Store(true)
+	workers.Wait()
+	tracker.mu.Lock()
+	if tracker.retryTimer != nil {
+		tracker.retryTimer.Stop()
+		tracker.retryTimer = nil
+	}
+	tracker.mu.Unlock()
+	close(stopUI)
+	uiWG.Wait()
 }
