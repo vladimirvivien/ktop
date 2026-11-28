@@ -217,3 +217,39 @@ func TestTableController_ConfigureColumns(t *testing.T) {
 		t.Fatalf("expected filter text '=', got '%s'", tc.Filter().Text)
 	}
 }
+
+func TestTableController_ExpandTriggerAndFilterGuard(t *testing.T) {
+	expandCalls := 0
+	table := tview.NewTable()
+	tc := NewTableController(table, TableControllerConfig{
+		DefaultSortColumn: "NAME",
+		ColumnToKey: map[string]rune{
+			"NAME": 'n',
+		},
+		OnExpand: func() {
+			expandCalls++
+		},
+	})
+
+	if res := tc.HandleInput(tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone)); res != nil {
+		t.Fatalf("expected 'x' to be consumed by OnExpand")
+	}
+	if res := tc.HandleInput(tcell.NewEventKey(tcell.KeyRune, 'X', tcell.ModNone)); res != nil {
+		t.Fatalf("expected 'X' to be consumed by OnExpand")
+	}
+	if expandCalls != 2 {
+		t.Fatalf("expected 2 expand triggers, got %d", expandCalls)
+	}
+
+	// While editing filter text, 'x' must go into the filter instead of expanding.
+	tc.Filter().StartEditing()
+	if res := tc.HandleInput(tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone)); res != nil {
+		t.Fatalf("expected 'x' during filter editing to be consumed by filter")
+	}
+	if expandCalls != 2 {
+		t.Fatalf("did not expect 'x' to trigger OnExpand while filter editing")
+	}
+	if tc.Filter().Text != "x" {
+		t.Fatalf("expected filter text 'x', got %q", tc.Filter().Text)
+	}
+}

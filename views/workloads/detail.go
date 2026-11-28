@@ -18,10 +18,11 @@ type PodSelectedCallback func(namespace, podName string)
 
 // DetailPanel displays detailed rollout/spec metadata, owned pods, and events for a workload.
 type DetailPanel struct {
-	root        *tview.Flex
-	data        *model.WorkloadDetailData
-	laidout     bool
-	layoutBuilt bool
+	root            *tview.Flex
+	data            *model.WorkloadDetailData
+	laidout         bool
+	layoutBuilt     bool
+	expandedSection string
 
 	lastHeightCategory int
 
@@ -192,6 +193,9 @@ func (p *DetailPanel) Layout(_ any) {
 		DefaultSortAsc:    true,
 		ColumnToKey:       podColKeys,
 		OnRedraw:          p.drawPodsTable,
+		OnExpand: func() {
+			p.toggleExpand("pods")
+		},
 		OnSelect: func(row int) bool {
 			if row > 0 && row-1 < len(p.filteredPods) {
 				pod := p.filteredPods[row-1]
@@ -239,6 +243,10 @@ func (p *DetailPanel) Layout(_ any) {
 	p.eventsTable.SetBorders(false)
 	ui.StyleTable(p.eventsTable)
 	p.eventsTable.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
+		if event.Key() == tcell.KeyRune && (event.Rune() == 'x' || event.Rune() == 'X') {
+			p.toggleExpand("events")
+			return nil
+		}
 		return p.handleNavKey(event)
 	})
 	p.eventsPanel.AddItem(p.eventsTable, 0, 1, true)
@@ -327,6 +335,7 @@ func (p *DetailPanel) DrawBody(data any) {
 
 // InitFocus activates focus on the <Kind> Detail panel when first opened.
 func (p *DetailPanel) InitFocus() {
+	p.CollapseExpanded()
 	p.focusedChildIdx = 0
 	p.RestoreFocus()
 }
@@ -360,6 +369,84 @@ func (p *DetailPanel) IsFilterEditing() bool {
 	return p.podsTableCtrl != nil && p.podsTableCtrl.IsFilterEditing()
 }
 
+// IsExpanded reports whether a child subpanel is currently expanded to full height.
+func (p *DetailPanel) IsExpanded() bool {
+	return p.expandedSection != ""
+}
+
+// CollapseExpanded restores the multi-panel layout if a subpanel is currently expanded.
+func (p *DetailPanel) CollapseExpanded() {
+	if p.expandedSection == "" {
+		return
+	}
+	p.expandedSection = ""
+	p.rebuildLayoutForExpand()
+}
+
+func (p *DetailPanel) toggleExpand(section string) {
+	if p.expandedSection == section {
+		p.expandedSection = ""
+	} else {
+		p.expandedSection = section
+	}
+	p.rebuildLayoutForExpand()
+}
+
+func (p *DetailPanel) rebuildLayoutForExpand() {
+	if p.root == nil {
+		return
+	}
+	switch p.expandedSection {
+	case "pods":
+		p.root.Clear()
+		p.root.AddItem(p.podsPanel, 0, 1, true)
+		p.focusedChildIdx = 1
+	case "events":
+		p.root.Clear()
+		p.root.AddItem(p.eventsPanel, 0, 1, true)
+		p.focusedChildIdx = 2
+	default:
+		height, ok := p.renderedHeight()
+		if !ok {
+			height = 40
+		}
+		p.applyLayout(height)
+	}
+	p.updateSectionTitles()
+	p.RestoreFocus()
+}
+
+func (p *DetailPanel) updateSectionTitles() {
+	if p.podsPanel != nil {
+		p.podsPanel.SetTitle(p.formatPodsTitle(len(p.filteredPods)))
+	}
+	if p.eventsPanel != nil {
+		evCount := 0
+		if p.data != nil {
+			evCount = len(p.data.Events)
+		}
+		p.eventsPanel.SetTitle(p.formatEventsTitle(evCount))
+	}
+}
+
+func (p *DetailPanel) formatPodsTitle(count int) string {
+	var suffix string
+	if p.expandedSection == "pods" {
+		suffix = ui.FormatExpandedSuffix()
+	}
+	if p.podsTableCtrl != nil {
+		return p.podsTableCtrl.FormatTitleWithScroll("Owned Pods", ui.Icons.Package, count, suffix)
+	}
+	return fmt.Sprintf(" %s Owned Pods (%d)%s ", ui.Icons.Package, count, suffix)
+}
+
+func (p *DetailPanel) formatEventsTitle(count int) string {
+	if p.expandedSection == "events" {
+		return fmt.Sprintf(" Events (%d)%s ", count, ui.FormatExpandedSuffix())
+	}
+	return fmt.Sprintf(" Events (%d) ", count)
+}
+
 // HasEscapableState implements ui.EscapablePanel.
 func (p *DetailPanel) HasEscapableState() bool {
 	return true
@@ -368,6 +455,10 @@ func (p *DetailPanel) HasEscapableState() bool {
 // HandleEscape implements ui.EscapablePanel.
 func (p *DetailPanel) HandleEscape() bool {
 	if p.podsTableCtrl != nil && p.podsTableCtrl.HandleEscape() {
+		return true
+	}
+	if p.expandedSection != "" {
+		p.CollapseExpanded()
 		return true
 	}
 	if p.onBack != nil {
@@ -380,6 +471,9 @@ func (p *DetailPanel) HandleEscape() bool {
 func (p *DetailPanel) cycleFocus(reverse bool) {
 	if len(p.focusableItems) == 0 {
 		return
+	}
+	if p.expandedSection != "" {
+		p.CollapseExpanded()
 	}
 	p.focusedChildIdx = ui.CycleFocus(p.focusedChildIdx, len(p.focusableItems), reverse)
 	p.RestoreFocus()
@@ -854,7 +948,7 @@ func (p *DetailPanel) drawPodsTable() {
 	model.SortPodModelPointersBy(filtered, sortCol, sortAsc)
 	p.filteredPods = filtered
 
-	p.podsPanel.SetTitle(p.podsTableCtrl.FormatTitleWithScroll("Owned Pods", ui.Icons.Package, len(filtered), ""))
+	p.podsPanel.SetTitle(p.formatPodsTitle(len(filtered)))
 
 	pal := ui.ActivePalette()
 	mono := ui.IsMonochrome()
@@ -939,7 +1033,7 @@ func (p *DetailPanel) drawEventsTable() {
 		)
 	}
 	p.eventsTable.SetFixed(1, 0)
-	p.eventsPanel.SetTitle(fmt.Sprintf(" Events (%d) ", len(p.data.Events)))
+	p.eventsPanel.SetTitle(p.formatEventsTitle(len(p.data.Events)))
 
 	pal := ui.ActivePalette()
 	mono := ui.IsMonochrome()
@@ -1024,6 +1118,9 @@ func (p *DetailPanel) buildLayout() {
 }
 
 func (p *DetailPanel) checkAndRebuildLayout() {
+	if p.expandedSection != "" {
+		return
+	}
 	if !p.layoutBuilt {
 		return
 	}

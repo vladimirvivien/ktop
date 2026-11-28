@@ -18,6 +18,7 @@ type TableControllerConfig struct {
 	OnSelect           func(row int) bool // Callback for Enter key on selected row. Return true if consumed.
 	OnYank             func(row int) bool // Callback for 'y' key to copy row data. Return true if consumed.
 	OnConfigureColumns func()             // Callback for '=' column configuration key.
+	OnExpand           func()             // Callback for 'x' table expand / restore toggle.
 }
 
 // TableController manages sorting, filtering, and header indicators for tabular panels
@@ -33,6 +34,7 @@ type TableController struct {
 	onSelect           func(row int) bool
 	onYank             func(row int) bool
 	onConfigureColumns func()
+	onExpand           func()
 }
 
 // NewTableController initializes a TableController
@@ -48,6 +50,7 @@ func NewTableController(table *tview.Table, cfg TableControllerConfig) *TableCon
 		onSelect:           cfg.OnSelect,
 		onYank:             cfg.OnYank,
 		onConfigureColumns: cfg.OnConfigureColumns,
+		onExpand:           cfg.OnExpand,
 	}
 	for col, key := range cfg.ColumnToKey {
 		tc.keyToColumn[key] = col
@@ -81,9 +84,14 @@ func (tc *TableController) GetVisibleColumns() []string {
 	return tc.visibleCols
 }
 
-// SetOnConfigureColumns sets the callback invoked when 'C' is pressed
+// SetOnConfigureColumns sets the callback invoked when '=' is pressed
 func (tc *TableController) SetOnConfigureColumns(cb func()) {
 	tc.onConfigureColumns = cb
+}
+
+// SetOnExpand sets the callback invoked when 'x' is pressed to expand or restore the table.
+func (tc *TableController) SetOnExpand(cb func()) {
+	tc.onExpand = cb
 }
 
 // ToggleSort toggles the sort direction or switches sort column
@@ -306,6 +314,12 @@ func (tc *TableController) HandleInput(event *tcell.EventKey) *tcell.EventKey {
 				return nil
 			}
 		}
+	}
+
+	// Table expand / restore toggle trigger 'x'
+	if event.Key() == tcell.KeyRune && (event.Rune() == 'x' || event.Rune() == 'X') && tc.onExpand != nil {
+		tc.onExpand()
+		return nil
 	}
 
 	// Sorting shortcut keys

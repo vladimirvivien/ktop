@@ -193,3 +193,47 @@ func TestPodDetailPanel_PSISparklines(t *testing.T) {
 		t.Fatalf("expected 'PSI: ⚠ N/A' in unsupported kernel pod detail view Info box, got:\n%s", unsupportedText)
 	}
 }
+
+func TestPodDetailPanel_ExpandCollapseContainers(t *testing.T) {
+	ts, err := ui.NewTestScreen(140, 42)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	panel := NewDetailPanel()
+	backCalled := false
+	panel.SetOnBack(func() { backCalled = true })
+	panel.DrawBody(&model.PodDetailData{
+		PodModel: &model.PodModel{Namespace: "default", Name: "api-1", Status: "Running", Node: "worker-1"},
+		Pod: &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "api-1"},
+			Spec:       corev1.PodSpec{NodeName: "worker-1", Containers: []corev1.Container{{Name: "app", Image: "nginx:1.27"}}},
+			Status: corev1.PodStatus{
+				Phase:             corev1.PodRunning,
+				ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}},
+			},
+		},
+	})
+	root := panel.GetRootView()
+	ts.Draw(root)
+	ts.Draw(root)
+
+	ts.SendRune(panel.containersTable, 'x')
+	if !panel.IsExpanded() {
+		t.Fatal("expected Containers panel expanded after 'x'")
+	}
+	ts.Draw(root)
+	expandedText := ts.Text()
+	if !strings.Contains(expandedText, "[expanded]") || strings.Contains(expandedText, "Pod Detail") {
+		t.Fatalf("expected full modal Containers view without Pod Detail box, got:\n%s", expandedText)
+	}
+
+	if !panel.HandleEscape() || panel.IsExpanded() || backCalled {
+		t.Fatal("expected first HandleEscape to collapse Containers expand without closing modal")
+	}
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "Pod Detail") {
+		t.Fatalf("expected Pod Detail section restored after collapse, got:\n%s", ts.Text())
+	}
+}

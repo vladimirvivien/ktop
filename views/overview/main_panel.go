@@ -70,6 +70,8 @@ type MainPanel struct {
 	initialNodeSortAsc bool
 	initialPodSortCol  string
 	initialPodSortAsc  bool
+
+	expandedPanel string
 }
 
 // SetInitialSort sets the initial sort column and direction for nodes and pods tables
@@ -141,6 +143,9 @@ func (p *MainPanel) Layout(data any) {
 				}
 			})
 		})
+		np.SetOnExpand(func() {
+			p.toggleExpand("nodes")
+		})
 	}
 
 	p.clusterSummaryPanel = NewClusterSummaryPanel(p.app, fmt.Sprintf(" %s Cluster Summary ", ui.Icons.Thermometer))
@@ -167,6 +172,9 @@ func (p *MainPanel) Layout(data any) {
 					slog.Warn("failed to persist pod columns", "error", err)
 				}
 			})
+		})
+		pp.SetOnExpand(func() {
+			p.toggleExpand("pods")
 		})
 	}
 
@@ -247,6 +255,9 @@ func (p *MainPanel) calculatePanelHeights(terminalHeight int, isPrometheus bool)
 
 // checkAndRebuildLayout checks if terminal size category changed and rebuilds layout if needed
 func (p *MainPanel) checkAndRebuildLayout() {
+	if p.expandedPanel != "" {
+		return
+	}
 	terminalHeight := p.app.GetTerminalHeight()
 	currentCategory := ui.GetHeightCategory(terminalHeight)
 
@@ -275,6 +286,72 @@ func (p *MainPanel) checkAndRebuildLayout() {
 
 	p.lastHeightCategory = currentCategory
 	p.lastTerminalHeight = terminalHeight
+}
+
+// IsExpanded reports whether a child table panel is currently expanded to full height.
+func (p *MainPanel) IsExpanded() bool {
+	return p.expandedPanel != ""
+}
+
+// CollapseExpanded restores the normal multi-panel Overview layout if currently expanded.
+func (p *MainPanel) CollapseExpanded() {
+	if p.expandedPanel == "" {
+		return
+	}
+	p.expandedPanel = ""
+	p.rebuildLayoutForExpand()
+}
+
+func (p *MainPanel) toggleExpand(target string) {
+	if p.expandedPanel == target {
+		p.expandedPanel = ""
+	} else {
+		p.expandedPanel = target
+	}
+	p.rebuildLayoutForExpand()
+}
+
+func (p *MainPanel) rebuildLayoutForExpand() {
+	if p.root == nil {
+		return
+	}
+	if np, ok := p.nodePanel.(*nodePanel); ok {
+		np.SetExpanded(p.expandedPanel == "nodes")
+	}
+	if pp, ok := p.podPanel.(*podPanel); ok {
+		pp.SetExpanded(p.expandedPanel == "pods")
+	}
+
+	p.root.Clear()
+	switch p.expandedPanel {
+	case "nodes":
+		p.root.AddItem(p.nodePanel.GetRootView(), 0, 1, true)
+		if p.app != nil {
+			p.app.Focus(p.nodePanel.GetRootView())
+		}
+	case "pods":
+		p.root.AddItem(p.podPanel.GetRootView(), 0, 1, true)
+		if p.app != nil {
+			p.app.Focus(p.podPanel.GetRootView())
+		}
+	default:
+		terminalHeight := 50
+		if p.app != nil {
+			terminalHeight = p.app.GetTerminalHeight()
+		}
+		isPrometheus := p.metricsSource != nil && p.metricsSource.GetSourceInfo().Type == metrics.SourceTypePrometheus
+		summaryHeight, nodeHeight := p.calculatePanelHeights(terminalHeight, isPrometheus)
+		p.root.AddItem(p.clusterSummaryPanel.GetRootView(), summaryHeight, 0, false)
+		p.root.AddItem(p.nodePanel.GetRootView(), nodeHeight, 0, true)
+		p.root.AddItem(p.podPanel.GetRootView(), 0, 1, true)
+		p.lastHeightCategory = ui.GetHeightCategory(terminalHeight)
+		p.lastTerminalHeight = terminalHeight
+	}
+
+	if p.app != nil {
+		p.app.UpdateFooterContext()
+		p.app.Refresh()
+	}
 }
 
 func (p *MainPanel) DrawHeader(_ any) {}
@@ -314,7 +391,7 @@ func (p *MainPanel) HasEscapableState() bool {
 			return true
 		}
 	}
-	return false
+	return p.expandedPanel != ""
 }
 
 // HandleEscape implements ui.EscapablePanel by delegating to child panels
@@ -330,6 +407,10 @@ func (p *MainPanel) HandleEscape() bool {
 		if escapable.HandleEscape() {
 			return true
 		}
+	}
+	if p.expandedPanel != "" {
+		p.CollapseExpanded()
+		return true
 	}
 	return false
 }
@@ -427,7 +508,10 @@ func (p *MainPanel) ensureNodeDetailPanel() {
 	})
 	// Set up footer context callback for focus changes
 	p.nodeDetailPanel.SetOnFooterContextChange(func(focusedPanel string) {
-		p.app.SetFooterContext(ui.NodeDetailContext{FocusedPanel: focusedPanel})
+		p.app.SetFooterContext(ui.NodeDetailContext{
+			FocusedPanel: focusedPanel,
+			Expanded:     p.nodeDetailPanel.IsExpanded(),
+		})
 	})
 	p.app.AddDetailPage("node_detail", p.nodeDetailPanel.GetRootView())
 }
@@ -487,7 +571,10 @@ func (p *MainPanel) ensurePodDetailPanel() {
 		p.app.Focus(prim)
 	})
 	p.podDetailPanel.SetOnFooterContextChange(func(focusedPanel string) {
-		p.app.SetFooterContext(ui.PodDetailContext{FocusedPanel: focusedPanel})
+		p.app.SetFooterContext(ui.PodDetailContext{
+			FocusedPanel: focusedPanel,
+			Expanded:     p.podDetailPanel.IsExpanded(),
+		})
 	})
 	p.podInspectorPages.AddPage("pod", p.podDetailPanel.GetRootView(), true, false)
 }
@@ -533,7 +620,10 @@ func (p *MainPanel) ensureContainerDetailPanel() {
 		p.app.QueueUpdateDraw(fn)
 	})
 	p.containerDetailPanel.SetOnFooterContextChange(func(focusedPanel string) {
-		p.app.SetFooterContext(ui.ContainerDetailContext{FocusedPanel: focusedPanel})
+		p.app.SetFooterContext(ui.ContainerDetailContext{
+			FocusedPanel: focusedPanel,
+			Expanded:     p.containerDetailPanel.IsExpanded(),
+		})
 	})
 	p.podInspectorPages.AddPage("logs", p.containerDetailPanel.GetRootView(), true, false)
 }
@@ -547,7 +637,10 @@ func (p *MainPanel) returnToPodModal() {
 	p.podInspectorPages.SwitchToPage("pod")
 	p.podDetailPanel.SetFocused(true)
 	p.podDetailPanel.InitFocus()
-	p.app.SetFooterContext(ui.PodDetailContext{FocusedPanel: "containers"})
+	p.app.SetFooterContext(ui.PodDetailContext{
+		FocusedPanel: "containers",
+		Expanded:     p.podDetailPanel.IsExpanded(),
+	})
 }
 
 func (p *MainPanel) showInspectorYAML(title, yamlText, returnPage string) {
@@ -640,7 +733,10 @@ func (p *MainPanel) showPodDetail(namespace, podName string) {
 	}
 	p.podDetailPanel.SetFocused(true)
 	p.podDetailPanel.InitFocus()
-	p.app.SetFooterContext(ui.PodDetailContext{FocusedPanel: "containers"})
+	p.app.SetFooterContext(ui.PodDetailContext{
+		FocusedPanel: "containers",
+		Expanded:     p.podDetailPanel.IsExpanded(),
+	})
 }
 
 func (p *MainPanel) refreshNodeView(ctx context.Context, models []model.NodeModel) error {

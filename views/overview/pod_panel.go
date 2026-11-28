@@ -36,6 +36,8 @@ type podPanel struct {
 	cpuSparklines map[string]*ui.Sparkline // key: "namespace/podname"
 	memSparklines map[string]*ui.Sparkline
 
+	expanded bool
+
 	// Callback for pod selection
 	onPodSelected PodSelectedCallback
 }
@@ -69,6 +71,28 @@ func (p *podPanel) SetOnConfigureColumns(callback func()) {
 	if p.tableCtrl != nil {
 		p.tableCtrl.SetOnConfigureColumns(callback)
 	}
+}
+
+// SetOnExpand sets the callback when 'x' is pressed to expand or restore the panel.
+func (p *podPanel) SetOnExpand(callback func()) {
+	if p.tableCtrl != nil {
+		p.tableCtrl.SetOnExpand(callback)
+	}
+}
+
+// SetExpanded updates expanded state and refreshes the panel title indicator.
+func (p *podPanel) SetExpanded(expanded bool) {
+	if p.expanded == expanded {
+		return
+	}
+	p.expanded = expanded
+	count := len(p.currentData)
+	if p.filter != nil && p.filter.IsFiltering() {
+		count = p.filter.MatchRows
+	} else if p.list != nil && p.list.GetRowCount() > 1 {
+		count = p.list.GetRowCount() - 1
+	}
+	p.updateTitle(count)
 }
 
 // GetVisibleColumns returns currently visible column names
@@ -649,9 +673,12 @@ func (p *podPanel) HandleEscape() bool {
 
 // updateTitle updates the panel title with scroll position indicator and filter state
 func (p *podPanel) updateTitle(totalRows int) {
-	var disconnectedSuffix string
+	var suffix string
 	if p.app != nil && p.app.IsAPIDisconnected() {
-		disconnectedSuffix = " " + ui.ErrorMarkup("[DISCONNECTED - Press R to reconnect]")
+		suffix = " " + ui.ErrorMarkup("[DISCONNECTED - Press R to reconnect]")
 	}
-	p.root.SetTitle(p.tableCtrl.FormatTitleWithScroll("Pods", ui.Icons.Package, totalRows, disconnectedSuffix))
+	if p.expanded {
+		suffix += ui.FormatExpandedSuffix()
+	}
+	p.root.SetTitle(p.tableCtrl.FormatTitleWithScroll("Pods", ui.Icons.Package, totalRows, suffix))
 }

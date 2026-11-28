@@ -322,3 +322,98 @@ func TestWorkloadsPage_DegradesWithoutMetrics(t *testing.T) {
 		})
 	}
 }
+
+func TestWorkloadsPageAndDetail_ExpandCollapse(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	app := application.New(nil, nil)
+	page := New(app, "Workloads")
+	app.RegisterPage(application.PageDescriptor{
+		ID:         "workloads",
+		Title:      "Workloads",
+		Key:        '1',
+		RootType:   application.PageWorkloads,
+		Panel:      page,
+		ChildNames: []string{"deployments", "statefulsets", "daemonsets", "jobs"},
+	})
+	if err := app.Setup(context.Background()); err != nil {
+		t.Fatalf("Setup failed: %v", err)
+	}
+	page.applySnapshot(model.WorkloadsSnapshot{
+		Deployments: []model.DeploymentModel{
+			{Namespace: "default", Name: "web", Desired: 1, Ready: 1, Available: 1, Age: "1h", Status: "Ready"},
+		},
+		StatefulSets: []model.StatefulSetModel{
+			{Namespace: "default", Name: "db", Desired: 1, Ready: 1, Age: "1h", Status: "Ready"},
+		},
+	})
+
+	ts, err := ui.NewTestScreen(160, 40)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	app.Focus(page.deployments.TablePrimitive())
+	if capFn := page.deployments.table.GetInputCapture(); capFn != nil {
+		capFn(tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone))
+	}
+	if !page.IsExpanded() {
+		t.Fatal("expected Workloads page expanded after 'x'")
+	}
+	ts.Draw(app.RootPrimitive())
+	expanded := ts.Text()
+	if !strings.Contains(expanded, "[expanded]") || strings.Contains(expanded, "StatefulSets") || strings.Contains(expanded, "Summary") {
+		t.Fatalf("expected full-screen expanded Deployments without Summary/StatefulSets, got:\n%s", expanded)
+	}
+	if !page.HandleEscape() || page.IsExpanded() {
+		t.Fatal("expected HandleEscape to restore Workloads 2x2 grid")
+	}
+
+	// Workload DetailPanel: expand Owned Pods and Events, Tab collapses, Esc restores before back.
+	detail := NewDetailPanel()
+	backCalled := false
+	detail.SetOnBack(func() { backCalled = true })
+	detail.DrawBody(&model.WorkloadDetailData{
+		Kind:      model.WorkloadKindDeployment,
+		Namespace: "default",
+		Name:      "web",
+		Status:    "Ready",
+		Desired:   1,
+		Ready:     1,
+		OwnedPods: []*model.PodModel{{Namespace: "default", Name: "web-1", Node: "worker-1", Status: "Running", ReadyContainers: 1, TotalContainers: 1}},
+		Events:    []corev1.Event{{Reason: "Scaled", Type: "Normal", Message: "scaled up"}},
+	})
+	ts.Draw(detail.GetRootView())
+	ts.Draw(detail.GetRootView())
+
+	if capFn := detail.podsTable.GetInputCapture(); capFn != nil {
+		capFn(tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone))
+	}
+	if !detail.IsExpanded() {
+		t.Fatal("expected Workload Detail pods expanded after 'x'")
+	}
+	ts.Draw(detail.GetRootView())
+	if !strings.Contains(ts.Text(), "[expanded]") || strings.Contains(ts.Text(), "Deployment Detail") {
+		t.Fatalf("expected expanded Owned Pods hiding Deployment Detail, got:\n%s", ts.Text())
+	}
+	if !detail.HandleEscape() || detail.IsExpanded() || backCalled {
+		t.Fatal("expected Esc on expanded Workload Detail to collapse instead of calling onBack")
+	}
+
+	// Events 'x' expand and Tab collapse.
+	if capFn := detail.eventsTable.GetInputCapture(); capFn != nil {
+		capFn(tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone))
+	}
+	if !detail.IsExpanded() {
+		t.Fatal("expected Workload Detail events expanded after 'x'")
+	}
+	if capFn := detail.eventsTable.GetInputCapture(); capFn != nil {
+		capFn(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
+	}
+	if detail.IsExpanded() {
+		t.Fatal("expected Tab to collapse Workload Detail events expand")
+	}
+}

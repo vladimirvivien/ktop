@@ -31,7 +31,8 @@ type DetailPanel struct {
 	currentPodKey string
 
 	// Two-phase layout: laidout=components created, layoutBuilt=sizes applied
-	layoutBuilt bool
+	layoutBuilt        bool
+	containersExpanded bool
 
 	// Dynamic layout tracking
 	lastHeightCategory   int
@@ -221,6 +222,7 @@ func (p *DetailPanel) Layout(_ any) {
 			DefaultSortAsc:    true,
 			ColumnToKey:       containerColToKey,
 			OnRedraw:          p.drawContainersTable,
+			OnExpand:          p.toggleContainersExpand,
 			OnSelect: func(row int) bool {
 				if row > 0 && row-1 < len(p.filteredContainers) {
 					p.handleContainerSelect()
@@ -253,11 +255,7 @@ func (p *DetailPanel) Layout(_ any) {
 				p.cycleFocusReverse()
 				return nil
 			case tcell.KeyEscape:
-				if p.containersTableCtrl != nil && p.containersTableCtrl.HandleEscape() {
-					return nil
-				}
-				if p.onBack != nil {
-					p.onBack()
+				if p.HandleEscape() {
 					return nil
 				}
 			case tcell.KeyEnter:
@@ -311,8 +309,7 @@ func (p *DetailPanel) Layout(_ any) {
 				p.cycleFocusReverse()
 				return nil
 			case tcell.KeyEscape:
-				if p.onBack != nil {
-					p.onBack()
+				if p.HandleEscape() {
 					return nil
 				}
 			case tcell.KeyRune:
@@ -398,6 +395,9 @@ func (p *DetailPanel) DrawBody(data any) {
 		newPodKey = p.data.PodModel.Namespace + "/" + p.data.PodModel.Name
 	}
 	if newPodKey != p.currentPodKey {
+		if p.containersExpanded {
+			p.CollapseExpanded()
+		}
 		p.resetSparklines()
 		p.peakDiskRate = 0 // Reset adaptive scaling peak
 		p.currentPodKey = newPodKey
@@ -997,11 +997,6 @@ func (p *DetailPanel) drawContainersTable() {
 		errColor = tcell.ColorDefault
 	}
 
-	logsHint := "- Enter/l: logs"
-	if !mono {
-		logsHint = fmt.Sprintf("- [%s]Enter/l: logs[-]", ui.TagFg(pal.DataPrimary))
-	}
-
 	allContainers := p.data.GetContainers()
 	p.filteredContainers = make([]model.ContainerInfo, 0, len(allContainers))
 
@@ -1025,10 +1020,10 @@ func (p *DetailPanel) drawContainersTable() {
 
 		sortCol, sortAsc := p.containersTableCtrl.GetSortParams()
 		model.SortContainerInfosBy(p.filteredContainers, sortCol, sortAsc)
-		p.containersPanel.SetTitle(p.containersTableCtrl.FormatTitleWithScroll("Containers", "", len(p.filteredContainers), logsHint))
+		p.containersPanel.SetTitle(p.formatContainersTitle(len(p.filteredContainers)))
 	} else {
 		p.filteredContainers = append(p.filteredContainers, allContainers...)
-		p.containersPanel.SetTitle(fmt.Sprintf(" Containers (%d) %s ", len(p.filteredContainers), logsHint))
+		p.containersPanel.SetTitle(p.formatContainersTitle(len(p.filteredContainers)))
 	}
 
 	// Draw header
@@ -1254,9 +1249,75 @@ func (p *DetailPanel) IsFilterEditing() bool {
 	return p.containersTableCtrl != nil && p.containersTableCtrl.IsFilterEditing()
 }
 
+// IsExpanded reports whether the containers panel is currently expanded to full modal height.
+func (p *DetailPanel) IsExpanded() bool {
+	return p.containersExpanded
+}
+
+// CollapseExpanded restores the full pod detail layout if containers are expanded.
+func (p *DetailPanel) CollapseExpanded() {
+	if !p.containersExpanded {
+		return
+	}
+	p.containersExpanded = false
+	p.rebuildLayoutForExpand()
+}
+
+func (p *DetailPanel) toggleContainersExpand() {
+	p.containersExpanded = !p.containersExpanded
+	p.rebuildLayoutForExpand()
+}
+
+func (p *DetailPanel) rebuildLayoutForExpand() {
+	if p.root == nil {
+		return
+	}
+	p.root.Clear()
+	if p.containersExpanded {
+		p.root.AddItem(p.containersPanel, 0, 1, true)
+	} else {
+		terminalHeight := p.effectiveHeight()
+		heights := p.calculatePanelHeights(terminalHeight)
+		if heights.infoHeader > 0 {
+			p.root.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
+		}
+		p.root.AddItem(p.sparklinePanel, heights.sparklines, 0, false)
+		p.root.AddItem(p.podDetailPanel, heights.podDetail, 0, false)
+		p.root.AddItem(p.containersPanel, 0, 1, true)
+		p.lastHeightCategory = ui.GetHeightCategory(terminalHeight)
+		p.lastSparklineHeight = heights.sparklines
+		p.lastInfoHeaderHeight = heights.infoHeader
+		p.layoutBuilt = true
+	}
+	p.containersPanel.SetTitle(p.formatContainersTitle(len(p.filteredContainers)))
+	p.updateFocusVisuals()
+	p.notifyFooterContextChange()
+}
+
+func (p *DetailPanel) formatContainersTitle(count int) string {
+	pal := ui.ActivePalette()
+	mono := ui.IsMonochrome()
+	logsHint := "- Enter/l: logs"
+	if !mono {
+		logsHint = fmt.Sprintf("- [%s]Enter/l: logs[-]", ui.TagFg(pal.DataPrimary))
+	}
+	suffix := logsHint
+	if p.containersExpanded {
+		suffix += ui.FormatExpandedSuffix()
+	}
+	if p.containersTableCtrl != nil {
+		return p.containersTableCtrl.FormatTitleWithScroll("Containers", "", count, suffix)
+	}
+	return fmt.Sprintf(" Containers (%d) %s ", count, suffix)
+}
+
 // HandleEscape implements ui.EscapablePanel
 func (p *DetailPanel) HandleEscape() bool {
 	if p.containersTableCtrl != nil && p.containersTableCtrl.HandleEscape() {
+		return true
+	}
+	if p.containersExpanded {
+		p.CollapseExpanded()
 		return true
 	}
 	if p.onBack != nil {
@@ -1326,6 +1387,9 @@ func (p *DetailPanel) buildLayout() {
 
 // checkAndRebuildLayout checks if terminal size category changed and rebuilds layout if needed
 func (p *DetailPanel) checkAndRebuildLayout() {
+	if p.containersExpanded {
+		return
+	}
 	// Only check for rebuild after initial layout is built
 	if !p.layoutBuilt {
 		return

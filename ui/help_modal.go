@@ -122,6 +122,10 @@ func (m *HelpModal) renderHelpContent(cfg HelpModalConfig) string {
 		cfg.FocusedPanel == "statefulsets" ||
 		cfg.FocusedPanel == "daemonsets" ||
 		cfg.FocusedPanel == "jobs" ||
+		cfg.FocusedPanel == "pvcs" ||
+		cfg.FocusedPanel == "pvs" ||
+		cfg.FocusedPanel == "services" ||
+		cfg.FocusedPanel == "ingresses" ||
 		(cfg.FocusedPanel == "events" && cfg.CurrentPage == "Events")
 	isHeaderActive := cfg.FocusedPanel == "header"
 	isLogsActive := cfg.FocusedPanel == "logs" || cfg.CurrentPage == "Container Logs"
@@ -138,6 +142,7 @@ func (m *HelpModal) renderHelpContent(cfg HelpModalConfig) string {
 	fmt.Fprintf(&b, "  %s or %s            Previous / next page\n", key("<"), key(">"))
 	fmt.Fprintf(&b, "  %s             Open detail view for selected Node, Pod, Workload, or Event\n", key("Enter"))
 	fmt.Fprintf(&b, "  %s / %s             Copy selected resource name to clipboard\n", key("y"), key("Y"))
+	fmt.Fprintf(&b, "  %s               Expand / restore focused table to full view\n", key("x"))
 	fmt.Fprintf(&b, "  %s / %s            Toggle this keyboard shortcuts help modal\n", key("?"), key("F1"))
 	fmt.Fprintf(&b, "  %s               Clear filter / Back to previous view / Double-ESC quit\n\n", key("Esc"))
 

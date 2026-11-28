@@ -29,7 +29,8 @@ type DetailPanel struct {
 	currentNodeName string
 
 	// Two-phase layout: laidout=components created, layoutBuilt=sizes applied
-	layoutBuilt bool
+	layoutBuilt  bool
+	podsExpanded bool
 
 	// Dynamic layout tracking
 	lastHeightCategory   int
@@ -197,6 +198,7 @@ func (p *DetailPanel) Layout(_ any) {
 			DefaultSortAsc:    true,
 			ColumnToKey:       podColumnToKey,
 			OnRedraw:          p.drawPodsTable,
+			OnExpand:          p.togglePodsExpand,
 			OnSelect: func(row int) bool {
 				if row > 0 && row-1 < len(p.filteredPods) {
 					pod := p.filteredPods[row-1]
@@ -232,8 +234,7 @@ func (p *DetailPanel) Layout(_ any) {
 				p.cycleFocusReverse()
 				return nil
 			case tcell.KeyEscape:
-				if p.onBack != nil {
-					p.onBack()
+				if p.HandleEscape() {
 					return nil
 				}
 			case tcell.KeyEnter:
@@ -282,12 +283,7 @@ func (p *DetailPanel) Layout(_ any) {
 				p.cycleFocusReverse()
 				return nil
 			case tcell.KeyEscape:
-				if p.podsTableCtrl != nil && p.podsTableCtrl.HasEscapableState() {
-					p.podsTableCtrl.HandleEscape()
-					return nil
-				}
-				if p.onBack != nil {
-					p.onBack()
+				if p.HandleEscape() {
 					return nil
 				}
 			case tcell.KeyRune:
@@ -339,6 +335,9 @@ func (p *DetailPanel) DrawBody(data any) {
 		newNodeName = p.data.NodeModel.Name
 	}
 	if newNodeName != p.currentNodeName {
+		if p.podsExpanded {
+			p.CollapseExpanded()
+		}
 		p.resetSparklines()
 		p.peakNetRate = 0 // Reset adaptive scaling peaks
 		p.peakDiskRate = 0
@@ -791,11 +790,7 @@ func (p *DetailPanel) drawPodsTable() {
 
 	if p.data == nil || len(p.data.PodsOnNode) == 0 {
 		p.filteredPods = nil
-		if p.podsTableCtrl != nil {
-			p.podsPanel.SetTitle(p.podsTableCtrl.FormatTitleWithScroll("Pods", "", 0, ""))
-		} else {
-			p.podsPanel.SetTitle(" Pods (0) ")
-		}
+		p.podsPanel.SetTitle(p.formatPodsTitle(0))
 		return
 	}
 
@@ -830,10 +825,10 @@ func (p *DetailPanel) drawPodsTable() {
 		sortCol, sortAsc := p.podsTableCtrl.GetSortParams()
 		model.SortPodModelPointersBy(p.filteredPods, sortCol, sortAsc)
 
-		p.podsPanel.SetTitle(p.podsTableCtrl.FormatTitleWithScroll("Pods", "", len(p.filteredPods), ""))
+		p.podsPanel.SetTitle(p.formatPodsTitle(len(p.filteredPods)))
 	} else {
 		p.filteredPods = p.data.PodsOnNode
-		p.podsPanel.SetTitle(fmt.Sprintf(" Pods (%d) ", len(p.filteredPods)))
+		p.podsPanel.SetTitle(p.formatPodsTitle(len(p.filteredPods)))
 	}
 
 	// Draw pods
@@ -1011,10 +1006,73 @@ func (p *DetailPanel) IsFilterEditing() bool {
 	return p.podsTableCtrl != nil && p.podsTableCtrl.IsFilterEditing()
 }
 
+// IsExpanded reports whether the pods panel is currently expanded to full view.
+func (p *DetailPanel) IsExpanded() bool {
+	return p.podsExpanded
+}
+
+// CollapseExpanded restores the full node detail layout if pods are expanded.
+func (p *DetailPanel) CollapseExpanded() {
+	if !p.podsExpanded {
+		return
+	}
+	p.podsExpanded = false
+	p.rebuildLayoutForExpand()
+}
+
+func (p *DetailPanel) togglePodsExpand() {
+	p.podsExpanded = !p.podsExpanded
+	p.rebuildLayoutForExpand()
+}
+
+func (p *DetailPanel) rebuildLayoutForExpand() {
+	if p.root == nil {
+		return
+	}
+	p.root.Clear()
+	if p.podsExpanded {
+		p.root.AddItem(p.podsPanel, 0, 1, true)
+	} else {
+		_, _, w, height := p.root.GetRect()
+		if height <= 0 || (w == 15 && height == 10) {
+			height = 40
+		}
+		heights := p.calculatePanelHeights(height)
+		if heights.infoHeader > 0 {
+			p.root.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
+		}
+		p.root.AddItem(p.sparklinePanel, heights.sparklines, 0, false)
+		p.root.AddItem(p.systemDetailPanel, heights.systemDetail, 0, false)
+		p.root.AddItem(p.podsPanel, 0, 1, true)
+		p.lastHeightCategory = ui.GetHeightCategory(height)
+		p.lastSparklineHeight = heights.sparklines
+		p.lastInfoHeaderHeight = heights.infoHeader
+		p.layoutBuilt = true
+	}
+	p.podsPanel.SetTitle(p.formatPodsTitle(len(p.filteredPods)))
+	p.updateFocusVisuals()
+	p.notifyFooterContextChange()
+}
+
+func (p *DetailPanel) formatPodsTitle(count int) string {
+	var suffix string
+	if p.podsExpanded {
+		suffix = ui.FormatExpandedSuffix()
+	}
+	if p.podsTableCtrl != nil {
+		return p.podsTableCtrl.FormatTitleWithScroll("Pods", "", count, suffix)
+	}
+	return fmt.Sprintf(" Pods (%d)%s ", count, suffix)
+}
+
 // HandleEscape implements ui.EscapablePanel
 func (p *DetailPanel) HandleEscape() bool {
 	if p.podsTableCtrl != nil && p.podsTableCtrl.HasEscapableState() {
 		return p.podsTableCtrl.HandleEscape()
+	}
+	if p.podsExpanded {
+		p.CollapseExpanded()
+		return true
 	}
 	if p.onBack != nil {
 		p.onBack()
@@ -1081,6 +1139,9 @@ func (p *DetailPanel) buildLayout() {
 
 // checkAndRebuildLayout checks if terminal size category changed and rebuilds layout if needed
 func (p *DetailPanel) checkAndRebuildLayout() {
+	if p.podsExpanded {
+		return
+	}
 	// Only check for rebuild after initial layout is built
 	if !p.layoutBuilt {
 		return

@@ -36,6 +36,8 @@ type nodePanel struct {
 	cpuSparklines map[string]*ui.Sparkline // key: node name
 	memSparklines map[string]*ui.Sparkline
 
+	expanded bool
+
 	// Callback for node selection
 	onNodeSelected NodeSelectedCallback
 }
@@ -68,6 +70,26 @@ func (p *nodePanel) SetOnConfigureColumns(callback func()) {
 	if p.tableCtrl != nil {
 		p.tableCtrl.SetOnConfigureColumns(callback)
 	}
+}
+
+// SetOnExpand sets the callback when 'x' is pressed to expand or restore the panel.
+func (p *nodePanel) SetOnExpand(callback func()) {
+	if p.tableCtrl != nil {
+		p.tableCtrl.SetOnExpand(callback)
+	}
+}
+
+// SetExpanded updates expanded state and refreshes the panel title indicator.
+func (p *nodePanel) SetExpanded(expanded bool) {
+	if p.expanded == expanded {
+		return
+	}
+	p.expanded = expanded
+	count := len(p.currentData)
+	if p.filter != nil && p.filter.IsFiltering() {
+		count = p.filter.MatchRows
+	}
+	p.updateTitle(count)
 }
 
 // GetVisibleColumns returns currently visible column names
@@ -660,9 +682,12 @@ func (p *nodePanel) HandleEscape() bool {
 
 // updateTitle updates the panel title with scroll position indicator and filter state
 func (p *nodePanel) updateTitle(totalRows int) {
-	var disconnectedSuffix string
+	var suffix string
 	if p.app != nil && p.app.IsAPIDisconnected() {
-		disconnectedSuffix = " " + ui.ErrorMarkup("[DISCONNECTED - Press R to reconnect]")
+		suffix = " " + ui.ErrorMarkup("[DISCONNECTED - Press R to reconnect]")
 	}
-	p.root.SetTitle(p.tableCtrl.FormatTitleWithScroll("Nodes", ui.Icons.Factory, totalRows, disconnectedSuffix))
+	if p.expanded {
+		suffix += ui.FormatExpandedSuffix()
+	}
+	p.root.SetTitle(p.tableCtrl.FormatTitleWithScroll("Nodes", ui.Icons.Factory, totalRows, suffix))
 }

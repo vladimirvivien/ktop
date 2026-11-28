@@ -26,6 +26,7 @@ type workloadTableConfig[T any] struct {
 	filterCellsFn  func(T) []string
 	cellFn         func(item T, col string, rowColor tcell.Color) *tview.TableCell
 	onSelect       func(item T)
+	onExpand       func()
 }
 
 // workloadTable provides shared sorting, filtering, selection, clipboard copy,
@@ -40,6 +41,7 @@ type workloadTable[T any] struct {
 	allItems        []T
 	filteredItems   []T
 	namespaceFilter string
+	expanded        bool
 	colMap          map[string]int
 }
 
@@ -83,6 +85,7 @@ func (w *workloadTable[T]) Layout(_ any) {
 		DefaultSortAsc:    w.cfg.defaultSortAsc,
 		ColumnToKey:       w.cfg.columnToKey,
 		OnRedraw:          w.redraw,
+		OnExpand:          w.cfg.onExpand,
 		OnSelect: func(row int) bool {
 			idx := row - 1
 			if idx >= 0 && idx < len(w.filteredItems) && w.cfg.onSelect != nil {
@@ -271,13 +274,25 @@ func (w *workloadTable[T]) HandleEscape() bool {
 	return w.tableCtrl != nil && w.tableCtrl.HandleEscape()
 }
 
+// SetExpanded updates the expanded indicator state and refreshes the section title.
+func (w *workloadTable[T]) SetExpanded(expanded bool) {
+	if w.expanded == expanded {
+		return
+	}
+	w.expanded = expanded
+	w.updateTitle(len(w.filteredItems))
+}
+
 func (w *workloadTable[T]) updateTitle(totalRows int) {
 	if w.root == nil || w.tableCtrl == nil {
 		return
 	}
-	var disconnectedSuffix string
+	var suffix string
 	if w.app != nil && w.app.IsAPIDisconnected() {
-		disconnectedSuffix = " " + ui.ErrorMarkup("[DISCONNECTED - Press R to reconnect]")
+		suffix = " " + ui.ErrorMarkup("[DISCONNECTED - Press R to reconnect]")
 	}
-	w.root.SetTitle(w.tableCtrl.FormatTitleWithScroll(w.cfg.title, w.cfg.icon, totalRows, disconnectedSuffix))
+	if w.expanded {
+		suffix += ui.FormatExpandedSuffix()
+	}
+	w.root.SetTitle(w.tableCtrl.FormatTitleWithScroll(w.cfg.title, w.cfg.icon, totalRows, suffix))
 }

@@ -677,6 +677,9 @@ func (app *Application) handleInputEvent(event *tcell.EventKey) *tcell.EventKey 
 
 		var views []tview.Primitive
 		if activePanel := app.activePagePanel(); activePanel != nil {
+			if expandable, ok := activePanel.(ui.ExpandablePanel); ok && expandable.IsExpanded() {
+				expandable.CollapseExpanded()
+			}
 			views = activePanel.GetChildrenViews()
 		}
 
@@ -1319,16 +1322,24 @@ func (app *Application) updateFooterContext() {
 	pageCount := app.PageCount()
 
 	if !stack.CanGoBack() {
+		var expanded bool
+		if active := app.activePagePanel(); active != nil {
+			if exp, ok := active.(ui.ExpandablePanel); ok {
+				expanded = exp.IsExpanded()
+			}
+		}
 		switch current.PageType {
 		case PageOverview:
 			ctx = ui.OverviewContext{
 				FocusedPanel: app.getFocusedPanelName(),
 				PageCount:    pageCount,
+				Expanded:     expanded,
 			}
 		case PageWorkloads:
 			ctx = ui.WorkloadsContext{
 				FocusedPanel: app.getFocusedPanelName(),
 				PageCount:    pageCount,
+				Expanded:     expanded,
 			}
 		case PageEvents:
 			var warnOnly, paused bool
@@ -1351,11 +1362,13 @@ func (app *Application) updateFooterContext() {
 			ctx = ui.StorageContext{
 				FocusedPanel: app.getFocusedPanelName(),
 				PageCount:    pageCount,
+				Expanded:     expanded,
 			}
 		case PageNetwork:
 			ctx = ui.NetworkContext{
 				FocusedPanel: app.getFocusedPanelName(),
 				PageCount:    pageCount,
+				Expanded:     expanded,
 			}
 		default:
 			ctx = ui.PageContext{
@@ -1367,11 +1380,18 @@ func (app *Application) updateFooterContext() {
 		return
 	}
 
+	var detailExpanded bool
+	if detail := app.getActiveDetailPanel(); detail != nil {
+		if exp, ok := detail.(ui.ExpandablePanel); ok {
+			detailExpanded = exp.IsExpanded()
+		}
+	}
+
 	switch current.PageType {
 	case PageNodeDetail:
-		ctx = ui.NodeDetailContext{FocusedPanel: "events"}
+		ctx = ui.NodeDetailContext{FocusedPanel: "events", Expanded: detailExpanded}
 	case PagePodDetail:
-		ctx = ui.PodDetailContext{FocusedPanel: "events"}
+		ctx = ui.PodDetailContext{FocusedPanel: "events", Expanded: detailExpanded}
 	case PageWorkloadDetail:
 		focused := "detail"
 		if detail := app.getActiveDetailPanel(); detail != nil {
@@ -1379,9 +1399,9 @@ func (app *Application) updateFooterContext() {
 				focused = fp.GetFocusedPanelName()
 			}
 		}
-		ctx = ui.WorkloadDetailContext{FocusedPanel: focused}
+		ctx = ui.WorkloadDetailContext{FocusedPanel: focused, Expanded: detailExpanded}
 	case PageContainerLogs:
-		ctx = ui.ContainerDetailContext{FocusedPanel: "logs"}
+		ctx = ui.ContainerDetailContext{FocusedPanel: "logs", Expanded: detailExpanded}
 	default:
 		ctx = ui.PageContext{
 			FocusedPanel: app.getFocusedPanelName(),
@@ -1390,6 +1410,11 @@ func (app *Application) updateFooterContext() {
 	}
 
 	app.panel.setFooterContext(ctx)
+}
+
+// UpdateFooterContext recomputes and applies the footer context for the active view.
+func (app *Application) UpdateFooterContext() {
+	app.updateFooterContext()
 }
 
 // SetFooterContext sets the footer context directly (for detail panels to update)

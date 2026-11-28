@@ -14,10 +14,18 @@ func appendPageSwitchFooterItem(items []FooterItem, pageCount int) []FooterItem 
 	return items
 }
 
+func expandFooterItem(expanded bool) FooterItem {
+	if expanded {
+		return FooterItem{Key: "[x]", Action: "restore"}
+	}
+	return FooterItem{Key: "[x]", Action: "expand"}
+}
+
 // OverviewContext provides footer items for Overview page panels
 type OverviewContext struct {
 	FocusedPanel string // "header", "summary", "nodes", "pods"
 	PageCount    int
+	Expanded     bool
 }
 
 // GetItems returns footer items based on focused panel
@@ -41,6 +49,7 @@ func (c OverviewContext) GetItems() []FooterItem {
 			FooterItem{Key: "[=]", Action: "cols"},
 			FooterItem{Key: "[/]", Action: "filter"},
 			FooterItem{Key: "[y]", Action: "copy"},
+			expandFooterItem(c.Expanded),
 			FooterItem{Key: "[?]", Action: "help"},
 			FooterItem{Key: "[ESC | Ctrl+C]", Action: "quit"},
 		)
@@ -57,6 +66,7 @@ func (c OverviewContext) GetItems() []FooterItem {
 type WorkloadsContext struct {
 	FocusedPanel string // "header", "summary", "deployments", "statefulsets", "daemonsets", "jobs"
 	PageCount    int
+	Expanded     bool
 }
 
 // GetItems returns footer items based on the focused Workloads section.
@@ -79,6 +89,7 @@ func (c WorkloadsContext) GetItems() []FooterItem {
 		return append(items,
 			FooterItem{Key: "[/]", Action: "filter"},
 			FooterItem{Key: "[y]", Action: "copy"},
+			expandFooterItem(c.Expanded),
 			FooterItem{Key: "[?]", Action: "help"},
 			FooterItem{Key: "[ESC | Ctrl+C]", Action: "quit"},
 		)
@@ -95,25 +106,27 @@ func (c WorkloadsContext) GetItems() []FooterItem {
 type StorageContext struct {
 	FocusedPanel string // "header", "pvcs", "pvs"
 	PageCount    int
+	Expanded     bool
 }
 
 // GetItems returns footer items based on the focused Storage panel.
 func (c StorageContext) GetItems() []FooterItem {
-	return sectionTableFooterItems(c.FocusedPanel, c.PageCount, "pvcs", "pvs")
+	return sectionTableFooterItems(c.FocusedPanel, c.PageCount, c.Expanded, "pvcs", "pvs")
 }
 
 // NetworkContext provides footer items for the Network top-level page.
 type NetworkContext struct {
 	FocusedPanel string // "header", "services", "ingresses"
 	PageCount    int
+	Expanded     bool
 }
 
 // GetItems returns footer items based on the focused Network panel.
 func (c NetworkContext) GetItems() []FooterItem {
-	return sectionTableFooterItems(c.FocusedPanel, c.PageCount, "services", "ingresses")
+	return sectionTableFooterItems(c.FocusedPanel, c.PageCount, c.Expanded, "services", "ingresses")
 }
 
-func sectionTableFooterItems(focusedPanel string, pageCount int, tablePanels ...string) []FooterItem {
+func sectionTableFooterItems(focusedPanel string, pageCount int, expanded bool, tablePanels ...string) []FooterItem {
 	if focusedPanel == "header" {
 		items := appendPageSwitchFooterItem([]FooterItem{{Key: "[Tab]", Action: "next"}}, pageCount)
 		return append(items,
@@ -133,6 +146,7 @@ func sectionTableFooterItems(focusedPanel string, pageCount int, tablePanels ...
 			return append(items,
 				FooterItem{Key: "[/]", Action: "filter"},
 				FooterItem{Key: "[y]", Action: "copy"},
+				expandFooterItem(expanded),
 				FooterItem{Key: "[?]", Action: "help"},
 				FooterItem{Key: "[ESC | Ctrl+C]", Action: "quit"},
 			)
@@ -217,6 +231,7 @@ func (c EventDetailModalContext) GetItems() []FooterItem {
 // WorkloadDetailContext provides footer items for Workload Detail view.
 type WorkloadDetailContext struct {
 	FocusedPanel string // "detail", "pods", or "events"
+	Expanded     bool
 }
 
 // GetItems returns footer items based on the focused Workload Detail subpanel.
@@ -234,6 +249,7 @@ func (c WorkloadDetailContext) GetItems() []FooterItem {
 		return []FooterItem{
 			{Key: "[↑/↓]", Action: "scroll"},
 			{Key: "[Tab]", Action: "next"},
+			expandFooterItem(c.Expanded),
 			{Key: "[?]", Action: "help"},
 			{Key: "[ESC]", Action: "back"},
 			{Key: "[Ctrl+C]", Action: "quit"},
@@ -244,6 +260,7 @@ func (c WorkloadDetailContext) GetItems() []FooterItem {
 			{Key: "[Enter]", Action: "pod detail"},
 			{Key: "[Tab]", Action: "next"},
 			{Key: "[y]", Action: "copy"},
+			expandFooterItem(c.Expanded),
 			{Key: "[?]", Action: "help"},
 			{Key: "[ESC]", Action: "back"},
 			{Key: "[Ctrl+C]", Action: "quit"},
@@ -278,6 +295,7 @@ func (c PageContext) GetItems() []FooterItem {
 // NodeDetailContext provides footer items for Node Detail page
 type NodeDetailContext struct {
 	FocusedPanel string // "events", "pods"
+	Expanded     bool
 }
 
 // GetItems returns footer items based on focused panel
@@ -290,6 +308,7 @@ func (c NodeDetailContext) GetItems() []FooterItem {
 			{Key: "[v]", Action: "yaml"},
 			{Key: "[Tab]", Action: "next"},
 			{Key: "[y]", Action: "copy"},
+			expandFooterItem(c.Expanded),
 			{Key: "[?]", Action: "help"},
 			{Key: "[ESC]", Action: "back"},
 			{Key: "[Ctrl+C]", Action: "quit"},
@@ -309,6 +328,7 @@ func (c NodeDetailContext) GetItems() []FooterItem {
 // PodDetailContext provides footer items for the Pod Inspector modal.
 type PodDetailContext struct {
 	FocusedPanel string // "events", "containers", "volumes"
+	Expanded     bool
 }
 
 // GetItems returns footer items based on focused panel
@@ -320,6 +340,7 @@ func (c PodDetailContext) GetItems() []FooterItem {
 			{Key: "[Enter]", Action: "logs"},
 			{Key: "[v]", Action: "yaml"},
 			{Key: "[y]", Action: "copy"},
+			expandFooterItem(c.Expanded),
 			{Key: "[?]", Action: "help"},
 			{Key: "[ESC]", Action: "close"},
 			{Key: "[Ctrl+C]", Action: "quit"},
@@ -338,6 +359,7 @@ func (c PodDetailContext) GetItems() []FooterItem {
 // ContainerDetailContext provides footer items for Container Detail page
 type ContainerDetailContext struct {
 	FocusedPanel string // "detail" or "logs"
+	Expanded     bool
 }
 
 // GetItems returns footer items based on focused panel
@@ -351,7 +373,7 @@ func (c ContainerDetailContext) GetItems() []FooterItem {
 			{Key: "[w]", Action: "wrap"},
 			{Key: "[m]", Action: "more"},
 			{Key: "[/]", Action: "filter"},
-			{Key: "[x]", Action: "expand"},
+			expandFooterItem(c.Expanded),
 			{Key: "[g/G]", Action: "top/btm"},
 			{Key: "[?]", Action: "help"},
 			{Key: "[ESC]", Action: "back"},

@@ -147,8 +147,9 @@ Switch top-level tabs at any time using `1`–`5` or `<` / `>`. Launch directly 
 | Key | Action |
 |-----|--------|
 | **Enter** | Drill down into selected node, pod, or container |
-| **ESC** | Go back to previous page (or exit filter mode if active) |
-| **Tab** | Cycle focus between panels |
+| **ESC** | Go back to previous page (or clear filter / restore expanded table) |
+| **Tab** | Cycle focus between panels (restores any expanded table first) |
+| **x** | Expand / restore the focused table or logs panel to full view |
 | **? / F1** | Toggle keyboard shortcuts help overlay modal |
 | **y / Y** | Copy selected resource name to clipboard |
 | **=** | Open column customization dialog to toggle visible columns |

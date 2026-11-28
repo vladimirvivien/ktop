@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"fmt"
 
 	"github.com/gdamore/tcell/v2"
 	"github.com/rivo/tview"
@@ -39,6 +40,25 @@ type EscapablePanel interface {
 type FocusablePanel interface {
 	// SetFocused updates the panel's visual state for focus
 	SetFocused(focused bool)
+}
+
+// ExpandablePanel is implemented by multi-panel views that support expanding a
+// single focused child table to occupy the full page or detail view area.
+type ExpandablePanel interface {
+	// IsExpanded reports whether a child panel is currently expanded to full view.
+	IsExpanded() bool
+	// CollapseExpanded restores the normal multi-panel layout if currently expanded.
+	CollapseExpanded()
+}
+
+// FormatExpandedSuffix returns the themed title suffix shown when a table panel
+// is expanded to fill its parent view.
+func FormatExpandedSuffix() string {
+	escaped := tview.Escape("[expanded]")
+	if IsMonochrome() {
+		return " [::b]" + escaped + "[::-]"
+	}
+	return fmt.Sprintf(" [%s]%s[-]", TagFg(ActivePalette().StatusInfo), escaped)
 }
 
 // SetBoxFocused applies focus styling to a tview.Box (or any type that embeds it).

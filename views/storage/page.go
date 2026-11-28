@@ -31,6 +31,7 @@ type storageTableConfig[T any] struct {
 	cellFn         func(item T, col string, pal theme.Palette, mono bool) *tview.TableCell
 	yamlInfoFn     func(item T) (title string, obj any)
 	yankTargetFn   func(item T) string
+	onExpand       func()
 }
 
 type storageTable[T any] struct {
@@ -42,6 +43,7 @@ type storageTable[T any] struct {
 	allItems        []T
 	displayed       []T
 	namespaceFilter string
+	expanded        bool
 	colMap          map[string]int
 }
 
@@ -83,6 +85,7 @@ func (s *storageTable[T]) layout() {
 		DefaultSortAsc:    s.cfg.defaultSortAsc,
 		ColumnToKey:       s.cfg.columnToKey,
 		OnRedraw:          s.redraw,
+		OnExpand:          s.cfg.onExpand,
 		OnSelect: func(row int) bool {
 			idx := row - 1
 			if idx < 0 || idx >= len(s.displayed) || s.app == nil || s.cfg.yamlInfoFn == nil {
@@ -223,6 +226,14 @@ func (s *storageTable[T]) redraw() {
 	}
 }
 
+func (s *storageTable[T]) setExpanded(expanded bool) {
+	if s.expanded == expanded {
+		return
+	}
+	s.expanded = expanded
+	s.updateTitle(len(s.displayed))
+}
+
 func (s *storageTable[T]) updateTitle(count int) {
 	if s.root == nil {
 		return
@@ -230,6 +241,9 @@ func (s *storageTable[T]) updateTitle(count int) {
 	var suffix string
 	if s.app != nil && s.app.IsAPIDisconnected() {
 		suffix = " " + ui.ErrorMarkup("[DISCONNECTED - Press R to reconnect]")
+	}
+	if s.expanded {
+		suffix += ui.FormatExpandedSuffix()
 	}
 	if s.ctrl != nil {
 		s.root.SetTitle(s.ctrl.FormatTitleWithScroll(s.cfg.title, s.cfg.icon, count, suffix))
@@ -269,6 +283,7 @@ type Page struct {
 	children        []tview.Primitive
 	childPanels     []ui.Panel
 	namespaceFilter string
+	expandedSection string
 	liveSnap        model.StorageSnapshot
 }
 
@@ -327,6 +342,9 @@ func (p *Page) Layout(_ any) {
 		yankTargetFn: func(pvc model.PVCModel) string {
 			return pvc.Namespace + "/" + pvc.Name
 		},
+		onExpand: func() {
+			p.toggleExpand("pvcs")
+		},
 	})
 
 	p.pvs = newStorageTable(p.app, storageTableConfig[model.PVModel]{
@@ -338,7 +356,7 @@ func (p *Page) Layout(_ any) {
 			"NAME":     'm',
 			"STATUS":   's',
 			"CAPACITY": 'c',
-			"ACCESS":   'x',
+			"ACCESS":   'k',
 			"RECLAIM":  'r',
 			"CLASS":    'l',
 			"CLAIM":    'p',
@@ -367,6 +385,9 @@ func (p *Page) Layout(_ any) {
 		},
 		yankTargetFn: func(pv model.PVModel) string {
 			return pv.Name
+		},
+		onExpand: func() {
+			p.toggleExpand("pvs")
 		},
 	})
 
@@ -475,9 +496,63 @@ func (p *Page) IsFilterEditing() bool {
 	return p.pvcs.ctrl.IsFilterEditing() || p.pvs.ctrl.IsFilterEditing()
 }
 
+// IsExpanded reports whether a storage table is currently expanded to full height.
+func (p *Page) IsExpanded() bool {
+	return p.expandedSection != ""
+}
+
+// CollapseExpanded restores the split PVCs/PVs layout if currently expanded.
+func (p *Page) CollapseExpanded() {
+	if p.expandedSection == "" {
+		return
+	}
+	p.expandedSection = ""
+	p.rebuildLayoutForExpand()
+}
+
+func (p *Page) toggleExpand(section string) {
+	if p.expandedSection == section {
+		p.expandedSection = ""
+	} else {
+		p.expandedSection = section
+	}
+	p.rebuildLayoutForExpand()
+}
+
+func (p *Page) rebuildLayoutForExpand() {
+	if p.root == nil {
+		return
+	}
+	p.pvcs.setExpanded(p.expandedSection == "pvcs")
+	p.pvs.setExpanded(p.expandedSection == "pvs")
+
+	p.root.Clear()
+	switch p.expandedSection {
+	case "pvcs":
+		p.root.AddItem(p.pvcs.GetRootView(), 0, 1, true)
+		if p.app != nil {
+			p.app.Focus(p.pvcs.table)
+		}
+	case "pvs":
+		p.root.AddItem(p.pvs.GetRootView(), 0, 1, true)
+		if p.app != nil {
+			p.app.Focus(p.pvs.table)
+		}
+	default:
+		p.root.AddItem(p.summary.GetRootView(), 3, 0, false)
+		p.root.AddItem(p.pvcs.GetRootView(), 0, 3, true)
+		p.root.AddItem(p.pvs.GetRootView(), 0, 2, false)
+	}
+
+	if p.app != nil {
+		p.app.UpdateFooterContext()
+		p.app.Refresh()
+	}
+}
+
 // HasEscapableState implements ui.EscapablePanel.
 func (p *Page) HasEscapableState() bool {
-	return p.pvcs.ctrl.HasEscapableState() || p.pvs.ctrl.HasEscapableState()
+	return p.pvcs.ctrl.HasEscapableState() || p.pvs.ctrl.HasEscapableState() || p.expandedSection != ""
 }
 
 // HandleEscape implements ui.EscapablePanel.
@@ -485,7 +560,14 @@ func (p *Page) HandleEscape() bool {
 	if p.pvcs.ctrl.HandleEscape() {
 		return true
 	}
-	return p.pvs.ctrl.HandleEscape()
+	if p.pvs.ctrl.HandleEscape() {
+		return true
+	}
+	if p.expandedSection != "" {
+		p.CollapseExpanded()
+		return true
+	}
+	return false
 }
 
 func (p *Page) DrawHeader(_ any) {}

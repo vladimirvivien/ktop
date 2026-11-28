@@ -209,3 +209,53 @@ func TestNetworkPage_DegradesWithoutPrometheus(t *testing.T) {
 		})
 	}
 }
+
+func TestNetworkPage_ExpandAndEscape(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	app := application.New(nil, nil)
+	page := New(app, "Network")
+	app.RegisterPage(application.PageDescriptor{
+		ID:         "network",
+		Title:      "Network",
+		Key:        '1',
+		RootType:   application.PageNetwork,
+		Panel:      page,
+		ChildNames: []string{"services", "ingresses"},
+	})
+	if err := app.Setup(context.Background()); err != nil {
+		t.Fatalf("Setup failed: %v", err)
+	}
+	page.applySnapshot(sampleNetworkSnapshot(time.Now().UTC()))
+
+	ts, err := ui.NewTestScreen(160, 40)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	app.Focus(page.services.table)
+	evX := tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone)
+	if h := page.services.table.InputHandler(); h != nil {
+		h(evX, nil)
+	}
+	if !page.IsExpanded() {
+		t.Fatal("expected network page expanded after 'x'")
+	}
+
+	ts.Draw(app.RootPrimitive())
+	expanded := ts.Text()
+	if !strings.Contains(expanded, "[expanded]") || strings.Contains(expanded, "Ingresses") || strings.Contains(expanded, "0-EP Alerts") {
+		t.Fatalf("expected full-screen expanded Services without Summary/Ingresses, got:\n%s", expanded)
+	}
+
+	if !page.HandleEscape() || page.IsExpanded() {
+		t.Fatal("expected HandleEscape to restore Network split layout")
+	}
+	ts.Draw(app.RootPrimitive())
+	if !strings.Contains(ts.Text(), "Ingresses") {
+		t.Fatalf("expected Ingresses table restored, got:\n%s", ts.Text())
+	}
+}

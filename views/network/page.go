@@ -31,6 +31,7 @@ type networkTableConfig[T any] struct {
 	cellFn         func(item T, col string, pal theme.Palette, mono bool) *tview.TableCell
 	yamlInfoFn     func(item T) (title string, obj any)
 	yankTargetFn   func(item T) string
+	onExpand       func()
 }
 
 type networkTable[T any] struct {
@@ -42,6 +43,7 @@ type networkTable[T any] struct {
 	allItems        []T
 	displayed       []T
 	namespaceFilter string
+	expanded        bool
 	colMap          map[string]int
 }
 
@@ -83,6 +85,7 @@ func (n *networkTable[T]) layout() {
 		DefaultSortAsc:    n.cfg.defaultSortAsc,
 		ColumnToKey:       n.cfg.columnToKey,
 		OnRedraw:          n.redraw,
+		OnExpand:          n.cfg.onExpand,
 		OnSelect: func(row int) bool {
 			idx := row - 1
 			if idx < 0 || idx >= len(n.displayed) || n.app == nil || n.cfg.yamlInfoFn == nil {
@@ -223,6 +226,14 @@ func (n *networkTable[T]) redraw() {
 	}
 }
 
+func (n *networkTable[T]) setExpanded(expanded bool) {
+	if n.expanded == expanded {
+		return
+	}
+	n.expanded = expanded
+	n.updateTitle(len(n.displayed))
+}
+
 func (n *networkTable[T]) updateTitle(count int) {
 	if n.root == nil {
 		return
@@ -230,6 +241,9 @@ func (n *networkTable[T]) updateTitle(count int) {
 	var suffix string
 	if n.app != nil && n.app.IsAPIDisconnected() {
 		suffix = " " + ui.ErrorMarkup("[DISCONNECTED - Press R to reconnect]")
+	}
+	if n.expanded {
+		suffix += ui.FormatExpandedSuffix()
 	}
 	if n.ctrl != nil {
 		n.root.SetTitle(n.ctrl.FormatTitleWithScroll(n.cfg.title, n.cfg.icon, count, suffix))
@@ -269,6 +283,7 @@ type Page struct {
 	children        []tview.Primitive
 	childPanels     []ui.Panel
 	namespaceFilter string
+	expandedSection string
 	liveSnap        model.NetworkSnapshot
 }
 
@@ -323,6 +338,9 @@ func (p *Page) Layout(_ any) {
 		yankTargetFn: func(svc model.ServiceModel) string {
 			return svc.Namespace + "/" + svc.Name
 		},
+		onExpand: func() {
+			p.toggleExpand("services")
+		},
 	})
 
 	p.ingresses = newNetworkTable(p.app, networkTableConfig[model.IngressModel]{
@@ -356,6 +374,9 @@ func (p *Page) Layout(_ any) {
 		},
 		yankTargetFn: func(ing model.IngressModel) string {
 			return ing.Namespace + "/" + ing.Name
+		},
+		onExpand: func() {
+			p.toggleExpand("ingresses")
 		},
 	})
 
@@ -456,9 +477,63 @@ func (p *Page) IsFilterEditing() bool {
 	return p.services.ctrl.IsFilterEditing() || p.ingresses.ctrl.IsFilterEditing()
 }
 
+// IsExpanded reports whether a network table is currently expanded to full height.
+func (p *Page) IsExpanded() bool {
+	return p.expandedSection != ""
+}
+
+// CollapseExpanded restores the split Services/Ingresses layout if currently expanded.
+func (p *Page) CollapseExpanded() {
+	if p.expandedSection == "" {
+		return
+	}
+	p.expandedSection = ""
+	p.rebuildLayoutForExpand()
+}
+
+func (p *Page) toggleExpand(section string) {
+	if p.expandedSection == section {
+		p.expandedSection = ""
+	} else {
+		p.expandedSection = section
+	}
+	p.rebuildLayoutForExpand()
+}
+
+func (p *Page) rebuildLayoutForExpand() {
+	if p.root == nil {
+		return
+	}
+	p.services.setExpanded(p.expandedSection == "services")
+	p.ingresses.setExpanded(p.expandedSection == "ingresses")
+
+	p.root.Clear()
+	switch p.expandedSection {
+	case "services":
+		p.root.AddItem(p.services.GetRootView(), 0, 1, true)
+		if p.app != nil {
+			p.app.Focus(p.services.table)
+		}
+	case "ingresses":
+		p.root.AddItem(p.ingresses.GetRootView(), 0, 1, true)
+		if p.app != nil {
+			p.app.Focus(p.ingresses.table)
+		}
+	default:
+		p.root.AddItem(p.summary.GetRootView(), 3, 0, false)
+		p.root.AddItem(p.services.GetRootView(), 0, 3, true)
+		p.root.AddItem(p.ingresses.GetRootView(), 0, 2, false)
+	}
+
+	if p.app != nil {
+		p.app.UpdateFooterContext()
+		p.app.Refresh()
+	}
+}
+
 // HasEscapableState implements ui.EscapablePanel.
 func (p *Page) HasEscapableState() bool {
-	return p.services.ctrl.HasEscapableState() || p.ingresses.ctrl.HasEscapableState()
+	return p.services.ctrl.HasEscapableState() || p.ingresses.ctrl.HasEscapableState() || p.expandedSection != ""
 }
 
 // HandleEscape implements ui.EscapablePanel.
@@ -466,7 +541,14 @@ func (p *Page) HandleEscape() bool {
 	if p.services.ctrl.HandleEscape() {
 		return true
 	}
-	return p.ingresses.ctrl.HandleEscape()
+	if p.ingresses.ctrl.HandleEscape() {
+		return true
+	}
+	if p.expandedSection != "" {
+		p.CollapseExpanded()
+		return true
+	}
+	return false
 }
 
 func (p *Page) DrawHeader(_ any) {}

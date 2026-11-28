@@ -181,6 +181,8 @@ func (p *DetailPanel) ShowContainer(namespace, podName, containerName string) {
 	p.allLogs = nil          // Clear stored logs
 	p.filterMode = false     // Exit filter mode
 	p.filterQuery = ""
+	wasExpanded := p.logsExpanded
+	p.logsExpanded = false
 	p.cpuUsage = ""
 	p.memUsage = ""
 
@@ -190,6 +192,8 @@ func (p *DetailPanel) ShowContainer(namespace, podName, containerName string) {
 	if !p.laidout {
 		p.buildLayout()
 		p.laidout = true
+	} else if wasExpanded {
+		p.rebuildLayoutForExpand()
 	}
 
 	// Check if terminal size changed and rebuild layout if needed
@@ -808,6 +812,10 @@ func (p *DetailPanel) handlePanelInput(event *tcell.EventKey) *tcell.EventKey {
 			p.exitFilterMode()
 			return nil
 		}
+		if p.logsExpanded {
+			p.CollapseExpanded()
+			return nil
+		}
 		if p.onBack != nil {
 			p.onBack()
 			return nil
@@ -821,6 +829,9 @@ func (p *DetailPanel) handlePanelInput(event *tcell.EventKey) *tcell.EventKey {
 
 	switch event.Key() {
 	case tcell.KeyTab, tcell.KeyBacktab:
+		if p.logsExpanded {
+			p.CollapseExpanded()
+		}
 		p.cycleFocus()
 		return nil
 	case tcell.KeyEnter:
@@ -911,6 +922,7 @@ func (p *DetailPanel) toggleLogsExpand() {
 	p.logsExpanded = !p.logsExpanded
 	p.rebuildLayoutForExpand()
 	p.updateLogsTitle()
+	p.notifyFooterContextChange()
 }
 
 // rebuildLayoutForExpand rebuilds layout based on logsExpanded state
@@ -1435,9 +1447,25 @@ func (p *DetailPanel) IsFilterEditing() bool {
 	return p.filterMode
 }
 
+// IsExpanded reports whether logs are currently expanded to full modal height.
+func (p *DetailPanel) IsExpanded() bool {
+	return p.logsExpanded
+}
+
+// CollapseExpanded restores the normal container detail layout if logs are expanded.
+func (p *DetailPanel) CollapseExpanded() {
+	if !p.logsExpanded {
+		return
+	}
+	p.logsExpanded = false
+	p.rebuildLayoutForExpand()
+	p.updateLogsTitle()
+	p.notifyFooterContextChange()
+}
+
 // HasEscapableState implements ui.EscapablePanel
 func (p *DetailPanel) HasEscapableState() bool {
-	return p.filterMode // Has state to clear if in filter mode
+	return p.filterMode || p.logsExpanded
 }
 
 // HandleEscape implements ui.EscapablePanel
@@ -1446,6 +1474,10 @@ func (p *DetailPanel) HandleEscape() bool {
 	if p.filterMode {
 		p.exitFilterMode()
 		return true // Handled - don't navigate back
+	}
+	if p.logsExpanded {
+		p.CollapseExpanded()
+		return true
 	}
 	// Not in filter mode - let app handle navigation
 	return false

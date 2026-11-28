@@ -219,3 +219,95 @@ func TestStoragePage_DegradesWithoutPrometheus(t *testing.T) {
 		})
 	}
 }
+
+func TestStoragePage_ExpandCollapseAndPVSortKey(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	app := application.New(nil, nil)
+	page := New(app, "Storage")
+	app.RegisterPage(application.PageDescriptor{
+		ID:         "storage",
+		Title:      "Storage",
+		Key:        '1',
+		RootType:   application.PageStorage,
+		Panel:      page,
+		ChildNames: []string{"pvcs", "pvs"},
+	})
+	if err := app.Setup(context.Background()); err != nil {
+		t.Fatalf("Setup failed: %v", err)
+	}
+	page.applySnapshot(sampleStorageSnapshot(time.Now().UTC()))
+
+	ts, err := ui.NewTestScreen(160, 40)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	dispatchKey := func(p tview.Primitive, ev *tcell.EventKey) {
+		if p == nil {
+			return
+		}
+		if h := p.InputHandler(); h != nil {
+			h(ev, func(next tview.Primitive) {
+				if next != nil {
+					app.Focus(next)
+				}
+			})
+		}
+	}
+
+	// Verify PV ACCESS column sorts on 'k' while 'x' triggers expand.
+	app.Focus(page.pvs.table)
+	dispatchKey(page.pvs.table, tcell.NewEventKey(tcell.KeyRune, 'k', tcell.ModNone))
+	sortCol, _ := page.pvs.ctrl.GetSortParams()
+	if sortCol != "ACCESS" {
+		t.Fatalf("expected 'k' to sort PVs by ACCESS, got %q", sortCol)
+	}
+
+	// Expand PVCs via 'x'.
+	app.Focus(page.pvcs.table)
+	dispatchKey(page.pvcs.table, tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone))
+	if !page.IsExpanded() {
+		t.Fatal("expected storage page to be expanded after 'x'")
+	}
+	ts.Draw(app.RootPrimitive())
+	expandedText := ts.Text()
+	if !strings.Contains(expandedText, "[expanded]") || !strings.Contains(expandedText, "pg-data") {
+		t.Fatalf("expected [expanded] PVCs view, got:\n%s", expandedText)
+	}
+	if strings.Contains(expandedText, "PersistentVolumes") || strings.Contains(expandedText, "Classes:") {
+		t.Fatalf("expected Summary and PersistentVolumes hidden when PVCs expanded, got:\n%s", expandedText)
+	}
+
+	// Filter then Esc: first Esc clears filter while preserving expanded state, second Esc restores split layout.
+	dispatchKey(page.pvcs.table, tcell.NewEventKey(tcell.KeyRune, '/', tcell.ModNone))
+	for _, ch := range "pg" {
+		dispatchKey(page.pvcs.table, tcell.NewEventKey(tcell.KeyRune, ch, tcell.ModNone))
+	}
+	dispatchKey(page.pvcs.table, tcell.NewEventKey(tcell.KeyEnter, 0, tcell.ModNone))
+	if !page.HandleEscape() || !page.IsExpanded() {
+		t.Fatal("expected first Esc to clear filter while remaining expanded")
+	}
+	if !page.HandleEscape() || page.IsExpanded() {
+		t.Fatal("expected second Esc to collapse expanded state")
+	}
+	ts.Draw(app.RootPrimitive())
+	restoredText := ts.Text()
+	if !strings.Contains(restoredText, "PersistentVolumes") || !strings.Contains(restoredText, "Classes:") {
+		t.Fatalf("expected restored split view after Esc, got:\n%s", restoredText)
+	}
+
+	// Expand PVCs then press Tab: App must collapse before cycling focus to PVs.
+	app.Focus(page.pvcs.table)
+	dispatchKey(page.pvcs.table, tcell.NewEventKey(tcell.KeyRune, 'x', tcell.ModNone))
+	if !page.IsExpanded() {
+		t.Fatal("expected PVCs expanded before Tab")
+	}
+	app.HandleInput(tcell.NewEventKey(tcell.KeyTab, 0, tcell.ModNone))
+	if page.IsExpanded() {
+		t.Fatal("expected Tab to collapse expanded table before cycling focus")
+	}
+}

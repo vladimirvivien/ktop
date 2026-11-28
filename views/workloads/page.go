@@ -19,6 +19,7 @@ type Page struct {
 	app             *application.Application
 	title           string
 	root            *tview.Flex
+	grid            *tview.Grid
 	summary         *summaryPanel
 	deployments     *workloadTable[model.DeploymentModel]
 	statefulsets    *workloadTable[model.StatefulSetModel]
@@ -27,6 +28,7 @@ type Page struct {
 	children        []tview.Primitive
 	childPanels     []ui.Panel
 	namespaceFilter string
+	expandedSection string
 	lastSnap        model.WorkloadsSnapshot
 
 	detailMu     sync.RWMutex
@@ -85,6 +87,9 @@ func (p *Page) Layout(_ any) {
 				p.app.NavigateToWorkloadDetail(string(model.WorkloadKindDeployment), d.Namespace, d.Name)
 			}
 		},
+		onExpand: func() {
+			p.toggleExpand("deployments")
+		},
 	})
 
 	p.statefulsets = newWorkloadTable(p.app, workloadTableConfig[model.StatefulSetModel]{
@@ -107,6 +112,9 @@ func (p *Page) Layout(_ any) {
 				p.app.NavigateToWorkloadDetail(string(model.WorkloadKindStatefulSet), s.Namespace, s.Name)
 			}
 		},
+		onExpand: func() {
+			p.toggleExpand("statefulsets")
+		},
 	})
 
 	p.daemonsets = newWorkloadTable(p.app, workloadTableConfig[model.DaemonSetModel]{
@@ -128,6 +136,9 @@ func (p *Page) Layout(_ any) {
 			if p.app != nil {
 				p.app.NavigateToWorkloadDetail(string(model.WorkloadKindDaemonSet), ds.Namespace, ds.Name)
 			}
+		},
+		onExpand: func() {
+			p.toggleExpand("daemonsets")
 		},
 	})
 
@@ -159,6 +170,9 @@ func (p *Page) Layout(_ any) {
 				p.app.NavigateToWorkloadDetail(string(model.WorkloadKindJob), j.Namespace, j.Name)
 			}
 		},
+		onExpand: func() {
+			p.toggleExpand("jobs")
+		},
 	})
 
 	p.children = []tview.Primitive{
@@ -174,7 +188,7 @@ func (p *Page) Layout(_ any) {
 		p.jobs,
 	}
 
-	grid := tview.NewGrid().
+	p.grid = tview.NewGrid().
 		SetRows(-1, -1).
 		SetColumns(-1, -1).
 		SetGap(1, 1).
@@ -185,7 +199,7 @@ func (p *Page) Layout(_ any) {
 
 	p.root = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(p.summary.GetRootView(), 3, 0, false).
-		AddItem(grid, 0, 1, false)
+		AddItem(p.grid, 0, 1, false)
 }
 
 func (p *Page) Run(ctx context.Context) error {
@@ -271,7 +285,10 @@ func (p *Page) ensureDetailPanel() {
 		p.app.Focus(prim)
 	})
 	p.detailPanel.SetOnFooterContextChange(func(focusedPanel string) {
-		p.app.SetFooterContext(ui.WorkloadDetailContext{FocusedPanel: focusedPanel})
+		p.app.SetFooterContext(ui.WorkloadDetailContext{
+			FocusedPanel: focusedPanel,
+			Expanded:     p.detailPanel.IsExpanded(),
+		})
 	})
 	p.detailPanel.SetOnYank(func(target string) {
 		if p.app != nil {
@@ -369,12 +386,78 @@ func (p *Page) IsFilterEditing() bool {
 		p.jobs.IsFilterEditing()
 }
 
+// IsExpanded reports whether a workload section is currently expanded to full height.
+func (p *Page) IsExpanded() bool {
+	return p.expandedSection != ""
+}
+
+// CollapseExpanded restores the 2x2 workload grid layout if currently expanded.
+func (p *Page) CollapseExpanded() {
+	if p.expandedSection == "" {
+		return
+	}
+	p.expandedSection = ""
+	p.rebuildLayoutForExpand()
+}
+
+func (p *Page) toggleExpand(section string) {
+	if p.expandedSection == section {
+		p.expandedSection = ""
+	} else {
+		p.expandedSection = section
+	}
+	p.rebuildLayoutForExpand()
+}
+
+func (p *Page) rebuildLayoutForExpand() {
+	if p.root == nil {
+		return
+	}
+	p.deployments.SetExpanded(p.expandedSection == "deployments")
+	p.statefulsets.SetExpanded(p.expandedSection == "statefulsets")
+	p.daemonsets.SetExpanded(p.expandedSection == "daemonsets")
+	p.jobs.SetExpanded(p.expandedSection == "jobs")
+
+	p.root.Clear()
+	var targetRoot, focusTarget tview.Primitive
+	switch p.expandedSection {
+	case "deployments":
+		targetRoot = p.deployments.GetRootView()
+		focusTarget = p.deployments.TablePrimitive()
+	case "statefulsets":
+		targetRoot = p.statefulsets.GetRootView()
+		focusTarget = p.statefulsets.TablePrimitive()
+	case "daemonsets":
+		targetRoot = p.daemonsets.GetRootView()
+		focusTarget = p.daemonsets.TablePrimitive()
+	case "jobs":
+		targetRoot = p.jobs.GetRootView()
+		focusTarget = p.jobs.TablePrimitive()
+	}
+
+	if targetRoot != nil {
+		p.root.AddItem(targetRoot, 0, 1, true)
+		if p.app != nil {
+			p.app.Focus(focusTarget)
+		}
+	} else {
+		p.root.AddItem(p.summary.GetRootView(), 3, 0, false)
+		p.root.AddItem(p.grid, 0, 1, false)
+	}
+
+	if p.app != nil {
+		p.app.UpdateFooterContext()
+		p.app.Refresh()
+	}
+}
+
 // HasEscapableState implements ui.EscapablePanel.
 func (p *Page) HasEscapableState() bool {
 	return p.deployments.HasEscapableState() ||
 		p.statefulsets.HasEscapableState() ||
 		p.daemonsets.HasEscapableState() ||
-		p.jobs.HasEscapableState()
+		p.jobs.HasEscapableState() ||
+		p.expandedSection != ""
 }
 
 // HandleEscape implements ui.EscapablePanel.
@@ -383,6 +466,10 @@ func (p *Page) HandleEscape() bool {
 		if tbl.HandleEscape() {
 			return true
 		}
+	}
+	if p.expandedSection != "" {
+		p.CollapseExpanded()
+		return true
 	}
 	return false
 }
