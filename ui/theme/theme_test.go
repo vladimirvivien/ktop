@@ -39,7 +39,8 @@ func TestBuiltinsAndByName(t *testing.T) {
 	// Verify ANSI palette uses strictly ColorDefault or ANSI 0..15.
 	ansi := ANSIPalette()
 	ansiColors := []tcell.Color{
-		ansi.CanvasBg, ansi.CanvasFg, ansi.BorderNormal, ansi.BorderFocused,
+		ansi.CanvasBg, ansi.CanvasFg, ansi.BorderNormal, ansi.BorderFocused, ansi.BorderModal, ansi.TitleModal,
+		ansi.ModalTitleBg, ansi.ModalTitleFg,
 		ansi.HeaderBg, ansi.HeaderFg, ansi.HeaderHotkey, ansi.RowSelectedBg,
 		ansi.StatusOK, ansi.StatusWarning, ansi.StatusError, ansi.GaugeHigh,
 	}
@@ -52,10 +53,21 @@ func TestBuiltinsAndByName(t *testing.T) {
 		}
 	}
 
-	// Verify Monochrome palette has only ColorDefault.
+	// Verify modal border tokens match each palette's Accent and differ from panel focus borders.
 	mono := MonochromePalette()
+	for _, p := range []Palette{DarkPalette(), LightPalette(), ansi, mono} {
+		if p.BorderModal != p.Accent || p.TitleModal != p.Accent {
+			t.Errorf("%s modal tokens = (%v, %v), want Accent (%v)", p.Name, p.BorderModal, p.TitleModal, p.Accent)
+		}
+		if p.Name != "monochrome" && p.BorderModal == p.BorderFocused {
+			t.Errorf("%s BorderModal (%v) should differ from BorderFocused (%v)", p.Name, p.BorderModal, p.BorderFocused)
+		}
+	}
+
+	// Verify Monochrome palette has only ColorDefault.
 	monoColors := []tcell.Color{
-		mono.CanvasBg, mono.CanvasFg, mono.BorderNormal, mono.BorderFocused,
+		mono.CanvasBg, mono.CanvasFg, mono.BorderNormal, mono.BorderFocused, mono.BorderModal, mono.TitleModal,
+		mono.ModalTitleBg, mono.ModalTitleFg,
 		mono.HeaderBg, mono.HeaderFg, mono.StatusError, mono.ToastErrorBg,
 	}
 	for _, c := range monoColors {

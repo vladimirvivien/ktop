@@ -18,7 +18,7 @@ type HelpModalConfig struct {
 
 // HelpModal provides a centered, interactive popup displaying keyboard shortcuts
 type HelpModal struct {
-	grid     *tview.Grid
+	overlay  *OverlayFrame
 	textView *tview.TextView
 	onClose  func()
 }
@@ -62,15 +62,11 @@ func NewHelpModal(cfg HelpModalConfig) *HelpModal {
 		AddItem(m.textView, 0, 1, true).
 		AddItem(instructions, 1, 0, false)
 	box.SetBackgroundColor(p.CanvasBg)
-	box.SetBorder(true).
-		SetTitle(title).
-		SetTitleAlign(tview.AlignCenter)
-	SetFlexFocused(box, true)
+	box.SetBorder(false)
 
-	m.grid = tview.NewGrid().
-		SetColumns(0, 74, 0).
-		SetRows(0, 25, 0).
-		AddItem(box, 1, 1, 1, 1, 0, 0, true)
+	modalBox := NewModalBox(box, title)
+
+	m.overlay = NewCenteredOverlayFrame(modalBox, 76, 26, 4, 3)
 
 	return m
 }
@@ -225,9 +221,9 @@ func (m *HelpModal) HandleInput(event *tcell.EventKey) *tcell.EventKey {
 	return event
 }
 
-// GetRootView returns the root grid primitive to be displayed in tview.Pages
+// GetRootView returns the root overlay primitive to be displayed in tview.Pages
 func (m *HelpModal) GetRootView() tview.Primitive {
-	return m.grid
+	return m.overlay
 }
 
 // GetFocusPrimitive returns the inner text view that receives focus and keyboard navigation

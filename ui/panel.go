@@ -165,6 +165,16 @@ const (
 	DoubleBorderBottomRight = '╝'
 )
 
+// Heavy solid Unicode box-drawing characters
+const (
+	HeavyBorderHorizontal  = '━'
+	HeavyBorderVertical    = '┃'
+	HeavyBorderTopLeft     = '┏'
+	HeavyBorderTopRight    = '┓'
+	HeavyBorderBottomLeft  = '┗'
+	HeavyBorderBottomRight = '┛'
+)
+
 // DrawDoubleBorder draws a double-line border around the given rectangle
 func DrawDoubleBorder(screen tcell.Screen, x, y, width, height int, color tcell.Color) {
 	style := tcell.StyleDefault.Foreground(color)

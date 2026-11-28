@@ -19,7 +19,7 @@ type ColumnSelectorConfig struct {
 
 // ColumnSelectorModal provides an interactive checklist modal for customizing visible columns.
 type ColumnSelectorModal struct {
-	grid         *tview.Grid
+	overlay      *OverlayFrame
 	table        *tview.Table
 	allColumns   []string
 	selected     map[string]bool
@@ -68,20 +68,16 @@ func NewColumnSelectorModal(cfg ColumnSelectorConfig) *ColumnSelectorModal {
 		AddItem(m.table, 0, 1, true).
 		AddItem(instructions, 1, 0, false)
 	box.SetBackgroundColor(p.CanvasBg)
-	box.SetBorder(true).
-		SetTitle(fmt.Sprintf(" Configure Columns: %s ", cfg.Title)).
-		SetTitleAlign(tview.AlignCenter)
-	SetFlexFocused(box, true)
+	box.SetBorder(false)
 
-	modalHeight := len(cfg.AllColumns) + 4
-	if modalHeight < 16 {
-		modalHeight = 16
+	modalBox := NewModalBox(box, fmt.Sprintf(" Configure Columns: %s ", cfg.Title))
+
+	modalHeight := len(cfg.AllColumns) + 5
+	if modalHeight < 17 {
+		modalHeight = 17
 	}
 
-	m.grid = tview.NewGrid().
-		SetColumns(0, 58, 0).
-		SetRows(0, modalHeight, 0).
-		AddItem(box, 1, 1, 1, 1, 0, 0, true)
+	m.overlay = NewCenteredOverlayFrame(modalBox, 60, modalHeight, 4, 3)
 
 	return m
 }
@@ -213,9 +209,9 @@ func (m *ColumnSelectorModal) getSelectedColumns() []string {
 	return result
 }
 
-// GetRootView returns the root layout primitive to be displayed in tview.Pages
+// GetRootView returns the root overlay primitive to be displayed in tview.Pages
 func (m *ColumnSelectorModal) GetRootView() tview.Primitive {
-	return m.grid
+	return m.overlay
 }
 
 // GetFocusPrimitive returns the inner table that receives focus and keyboard navigation

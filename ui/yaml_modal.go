@@ -20,7 +20,7 @@ type YAMLModalConfig struct {
 // YAMLModal renders syntax-highlighted YAML inside a centered, scrollable modal overlay.
 type YAMLModal struct {
 	overlay  *OverlayFrame
-	box      *tview.Flex
+	box      *ModalBox
 	textView *tview.TextView
 	rawYAML  string
 	onClose  func()
@@ -35,9 +35,9 @@ func NewYAMLModal(cfg YAMLModalConfig) *YAMLModal {
 	return m
 }
 
-// NewYAMLBox constructs the bordered, scrollable YAML view without an outer overlay wrapper,
-// suitable for embedding as a sub-view inside an existing modal container.
-func NewYAMLBox(cfg YAMLModalConfig) (*tview.Flex, *tview.TextView) {
+// NewYAMLBox constructs the modal-bordered, scrollable YAML view without an outer overlay
+// wrapper, suitable for embedding as a sub-view inside an existing modal container.
+func NewYAMLBox(cfg YAMLModalConfig) (*ModalBox, *tview.TextView) {
 	m := newYAMLModalCore(cfg)
 	return m.box, m.textView
 }
@@ -90,19 +90,16 @@ func newYAMLModalCore(cfg YAMLModalConfig) *YAMLModal {
 		instructions.SetBackgroundColor(p.CanvasBg)
 	}
 
-	box := tview.NewFlex().SetDirection(tview.FlexRow).
+	inner := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(m.textView, 0, 1, true).
 		AddItem(instructions, 1, 0, false)
 	if mono {
-		box.SetBackgroundColor(tcell.ColorDefault)
+		inner.SetBackgroundColor(tcell.ColorDefault)
 	} else {
-		box.SetBackgroundColor(p.CanvasBg)
+		inner.SetBackgroundColor(p.CanvasBg)
 	}
-	box.SetBorder(true).
-		SetTitle(title).
-		SetTitleAlign(tview.AlignCenter)
-	SetFlexFocused(box, true)
-	m.box = box
+	inner.SetBorder(false)
+	m.box = NewModalBox(inner, title)
 
 	return m
 }

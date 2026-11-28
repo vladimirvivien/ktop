@@ -521,8 +521,8 @@ func (p *MainPanel) ensurePodInspectorModal() {
 		return
 	}
 	p.podInspectorPages = tview.NewPages()
-	// Leave top header+tabs (4 rows), bottom footer (3 rows), and side parent edges (3 cols) visible.
-	p.podInspectorOverlay = ui.NewOverlayFrame(p.podInspectorPages, 4, 3, 3, 3)
+	// Leave top header+tabs (4 rows), bottom footer (3 rows), and side parent edges (5 cols) visible.
+	p.podInspectorOverlay = ui.NewOverlayFrame(p.podInspectorPages, 4, 3, 5, 5)
 }
 
 func (p *MainPanel) closePodInspector() {

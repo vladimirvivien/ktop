@@ -285,6 +285,9 @@ func TestAllBuiltinThemesRenderAndContrast(t *testing.T) {
 					bg   tcell.Color
 				}{
 					{"CanvasFg/CanvasBg", p.CanvasFg, p.CanvasBg},
+					{"BorderModal/CanvasBg", p.BorderModal, p.CanvasBg},
+					{"TitleModal/CanvasBg", p.TitleModal, p.CanvasBg},
+					{"ModalTitleFg/ModalTitleBg", p.ModalTitleFg, p.ModalTitleBg},
 					{"HeaderFg/HeaderBg", p.HeaderFg, p.HeaderBg},
 					{"TabActiveFg/TabActiveBg", p.TabActiveFg, p.TabActiveBg},
 					{"TabInactiveFg/TabInactiveBg", p.TabInactiveFg, p.TabInactiveBg},

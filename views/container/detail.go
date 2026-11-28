@@ -20,7 +20,8 @@ import (
 
 // DetailPanel displays detailed information about a container including its logs
 type DetailPanel struct {
-	root    *tview.Flex
+	root    *ui.ModalBox
+	content *tview.Flex
 	laidout bool
 
 	// Dynamic layout tracking
@@ -91,8 +92,11 @@ type DetailPanel struct {
 
 // NewDetailPanel creates a new container detail panel
 func NewDetailPanel() *DetailPanel {
+	content := tview.NewFlex().SetDirection(tview.FlexRow)
+	content.SetBorder(false)
 	p := &DetailPanel{
-		root:             tview.NewFlex().SetDirection(tview.FlexRow),
+		content:          content,
+		root:             ui.NewModalBox(content, " Container Logs "),
 		following:        true,  // Default to streaming (auto-tail)
 		wrapText:         false, // Default to no wrap
 		tailLines:        100,   // Default tail lines (fast initial load)
@@ -272,18 +276,15 @@ func (p *DetailPanel) buildLayout() {
 
 	// Assemble main layout with dynamic heights
 	// Use default height (50) during initial layout since root may not be rendered yet
-	p.root.Clear()
+	p.content.Clear()
 	terminalHeight := 50 // Default to medium during initial layout
 	heights := p.calculatePanelHeights(terminalHeight)
 	p.lastHeightCategory = ui.GetHeightCategory(terminalHeight)
 	p.lastInfoHeaderHeight = heights.infoHeader
 
-	p.root.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
-	p.root.AddItem(p.containerDetailPanel, heights.containerDetail, 0, false)
-	p.root.AddItem(p.logsView, 0, 1, true) // Logs: remaining space (flex)
-
-	p.root.SetBorder(true)
-	p.root.SetTitleAlign(tview.AlignCenter)
+	p.content.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
+	p.content.AddItem(p.containerDetailPanel, heights.containerDetail, 0, false)
+	p.content.AddItem(p.logsView, 0, 1, true) // Logs: remaining space (flex)
 
 	// Set up focusable items for Tab cycling
 	// Index 0: Container Detail panel, Index 1: Logs view
@@ -927,11 +928,11 @@ func (p *DetailPanel) toggleLogsExpand() {
 
 // rebuildLayoutForExpand rebuilds layout based on logsExpanded state
 func (p *DetailPanel) rebuildLayoutForExpand() {
-	p.root.Clear()
+	p.content.Clear()
 
 	if p.logsExpanded {
 		// Expanded mode: only show logs panel
-		p.root.AddItem(p.logsView, 0, 1, true)
+		p.content.AddItem(p.logsView, 0, 1, true)
 	} else {
 		// Normal mode: show all panels with dynamic heights
 		_, _, _, height := p.root.GetRect()
@@ -940,10 +941,10 @@ func (p *DetailPanel) rebuildLayoutForExpand() {
 		}
 		heights := p.calculatePanelHeights(height)
 		if heights.infoHeader > 0 {
-			p.root.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
+			p.content.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
 		}
-		p.root.AddItem(p.containerDetailPanel, heights.containerDetail, 0, false)
-		p.root.AddItem(p.logsView, 0, 1, true)
+		p.content.AddItem(p.containerDetailPanel, heights.containerDetail, 0, false)
+		p.content.AddItem(p.logsView, 0, 1, true)
 	}
 
 	p.updateFocusVisuals()
@@ -1079,7 +1080,7 @@ func (p *DetailPanel) enterFilterMode() {
 	p.filterMode = true
 
 	// Add filter input to the layout
-	p.root.AddItem(p.filterInput, 1, 0, true)
+	p.content.AddItem(p.filterInput, 1, 0, true)
 
 	// Focus the input
 	if p.setAppFocus != nil {
@@ -1096,7 +1097,7 @@ func (p *DetailPanel) applyFilter(query string) {
 	p.streamMu.Unlock()
 
 	// Remove filter input from layout but keep filter mode active
-	p.root.RemoveItem(p.filterInput)
+	p.content.RemoveItem(p.filterInput)
 
 	// Return focus to logs
 	if p.setAppFocus != nil {
@@ -1137,7 +1138,7 @@ func (p *DetailPanel) applyFilter(query string) {
 func (p *DetailPanel) exitFilterMode() {
 	// Remove filter input from layout if present
 	if p.filterInput != nil {
-		p.root.RemoveItem(p.filterInput)
+		p.content.RemoveItem(p.filterInput)
 	}
 
 	wasFiltering := p.filterMode && p.filterQuery != ""
@@ -1439,7 +1440,9 @@ func (p *DetailPanel) UpdateMetrics(cpuUsage, memUsage string) {
 
 // SetFocused implements ui.FocusablePanel
 func (p *DetailPanel) SetFocused(focused bool) {
-	ui.SetFlexFocused(p.root, focused)
+	if focused {
+		p.updateFocusVisuals()
+	}
 }
 
 // IsFilterEditing returns whether the log filter input is currently active.
@@ -1533,12 +1536,12 @@ func (p *DetailPanel) checkAndRebuildLayout() {
 	}
 
 	// Clear and rebuild the flex layout
-	p.root.Clear()
+	p.content.Clear()
 	if heights.infoHeader > 0 {
-		p.root.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
+		p.content.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
 	}
-	p.root.AddItem(p.containerDetailPanel, heights.containerDetail, 0, false)
-	p.root.AddItem(p.logsView, 0, 1, true)
+	p.content.AddItem(p.containerDetailPanel, heights.containerDetail, 0, false)
+	p.content.AddItem(p.logsView, 0, 1, true)
 
 	p.lastHeightCategory = currentCategory
 	p.lastInfoHeaderHeight = heights.infoHeader

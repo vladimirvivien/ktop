@@ -23,7 +23,8 @@ type ContainerSelectedCallback func(namespace, podName, containerName string)
 
 // DetailPanel displays detailed information about a pod
 type DetailPanel struct {
-	root    *tview.Flex
+	root    *ui.ModalBox
+	content *tview.Flex
 	data    *model.PodDetailData
 	laidout bool
 
@@ -283,16 +284,14 @@ func (p *DetailPanel) Layout(_ any) {
 
 		p.containersPanel.AddItem(p.containersTable, 0, 1, true)
 
-		// Main layout: vertical flex with dynamic heights
-		// Items are added in buildLayout() when dimensions are known
-		p.root = tview.NewFlex().SetDirection(tview.FlexRow)
+		p.content = tview.NewFlex().SetDirection(tview.FlexRow)
+		p.content.SetBorder(false)
 
 		// Don't add items here - defer to buildLayout() to avoid jitter
 		// layoutBuilt tracks whether sizes have been applied
 		p.layoutBuilt = false
 
-		p.root.SetBorder(true)
-		p.root.SetTitle(fmt.Sprintf(" %s Pod Detail ", ui.Icons.Package))
+		p.root = ui.NewModalBox(p.content, fmt.Sprintf(" %s Pod Detail ", ui.Icons.Package))
 
 		// Set up focusable items for tab cycling (only containers table now)
 		p.focusableItems = []tview.Primitive{p.containersTable}
@@ -329,7 +328,6 @@ func (p *DetailPanel) Layout(_ any) {
 			return event
 		})
 
-		p.root.SetTitleAlign(tview.AlignCenter)
 		p.laidout = true
 	}
 }
@@ -1229,7 +1227,6 @@ func (p *DetailPanel) updateFocusVisuals() {
 
 // SetFocused implements ui.FocusablePanel
 func (p *DetailPanel) SetFocused(focused bool) {
-	ui.SetFlexFocused(p.root, focused)
 	if focused {
 		// When the panel receives focus, update visuals for the currently focused child
 		p.updateFocusVisuals()
@@ -1269,21 +1266,21 @@ func (p *DetailPanel) toggleContainersExpand() {
 }
 
 func (p *DetailPanel) rebuildLayoutForExpand() {
-	if p.root == nil {
+	if p.content == nil {
 		return
 	}
-	p.root.Clear()
+	p.content.Clear()
 	if p.containersExpanded {
-		p.root.AddItem(p.containersPanel, 0, 1, true)
+		p.content.AddItem(p.containersPanel, 0, 1, true)
 	} else {
 		terminalHeight := p.effectiveHeight()
 		heights := p.calculatePanelHeights(terminalHeight)
 		if heights.infoHeader > 0 {
-			p.root.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
+			p.content.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
 		}
-		p.root.AddItem(p.sparklinePanel, heights.sparklines, 0, false)
-		p.root.AddItem(p.podDetailPanel, heights.podDetail, 0, false)
-		p.root.AddItem(p.containersPanel, 0, 1, true)
+		p.content.AddItem(p.sparklinePanel, heights.sparklines, 0, false)
+		p.content.AddItem(p.podDetailPanel, heights.podDetail, 0, false)
+		p.content.AddItem(p.containersPanel, 0, 1, true)
 		p.lastHeightCategory = ui.GetHeightCategory(terminalHeight)
 		p.lastSparklineHeight = heights.sparklines
 		p.lastInfoHeaderHeight = heights.infoHeader
@@ -1371,13 +1368,13 @@ func (p *DetailPanel) buildLayout() {
 	heights := p.calculatePanelHeights(terminalHeight)
 
 	// Build the layout with correct sizes
-	p.root.Clear()
+	p.content.Clear()
 	if heights.infoHeader > 0 {
-		p.root.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
+		p.content.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
 	}
-	p.root.AddItem(p.sparklinePanel, heights.sparklines, 0, false)
-	p.root.AddItem(p.podDetailPanel, heights.podDetail, 0, false)
-	p.root.AddItem(p.containersPanel, 0, 1, true)
+	p.content.AddItem(p.sparklinePanel, heights.sparklines, 0, false)
+	p.content.AddItem(p.podDetailPanel, heights.podDetail, 0, false)
+	p.content.AddItem(p.containersPanel, 0, 1, true)
 
 	p.lastHeightCategory = currentCategory
 	p.lastSparklineHeight = heights.sparklines
@@ -1416,13 +1413,13 @@ func (p *DetailPanel) checkAndRebuildLayout() {
 	sparklineHeightChanged := heights.sparklines != p.lastSparklineHeight
 
 	// Clear and rebuild the flex layout
-	p.root.Clear()
+	p.content.Clear()
 	if heights.infoHeader > 0 {
-		p.root.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
+		p.content.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
 	}
-	p.root.AddItem(p.sparklinePanel, heights.sparklines, 0, false)
-	p.root.AddItem(p.podDetailPanel, heights.podDetail, 0, false)
-	p.root.AddItem(p.containersPanel, 0, 1, true)
+	p.content.AddItem(p.sparklinePanel, heights.sparklines, 0, false)
+	p.content.AddItem(p.podDetailPanel, heights.podDetail, 0, false)
+	p.content.AddItem(p.containersPanel, 0, 1, true)
 
 	p.lastHeightCategory = currentCategory
 	p.lastSparklineHeight = heights.sparklines

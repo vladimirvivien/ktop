@@ -24,8 +24,12 @@ type Palette struct {
 	CanvasFg      tcell.Color
 	BorderNormal  tcell.Color
 	BorderFocused tcell.Color
+	BorderModal   tcell.Color
 	TitleNormal   tcell.Color
 	TitleFocused  tcell.Color
+	TitleModal    tcell.Color
+	ModalTitleBg  tcell.Color
+	ModalTitleFg  tcell.Color
 
 	// Tables & Lists
 	HeaderBg        tcell.Color
@@ -188,8 +192,12 @@ func (p Palette) Resolve(mode ColorMode) Palette {
 	p.CanvasFg = ResolveColor(p.CanvasFg, mode)
 	p.BorderNormal = ResolveColor(p.BorderNormal, mode)
 	p.BorderFocused = ResolveColor(p.BorderFocused, mode)
+	p.BorderModal = ResolveColor(p.BorderModal, mode)
 	p.TitleNormal = ResolveColor(p.TitleNormal, mode)
 	p.TitleFocused = ResolveColor(p.TitleFocused, mode)
+	p.TitleModal = ResolveColor(p.TitleModal, mode)
+	p.ModalTitleBg = ResolveColor(p.ModalTitleBg, mode)
+	p.ModalTitleFg = ResolveColor(p.ModalTitleFg, mode)
 
 	p.HeaderBg = ResolveColor(p.HeaderBg, mode)
 	p.HeaderFg = ResolveColor(p.HeaderFg, mode)

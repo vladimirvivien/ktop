@@ -25,7 +25,7 @@ type DetailModalConfig struct {
 // an untruncated word-wrapped message, plus optional jump/YAML/copy actions.
 type DetailModal struct {
 	overlay *ui.OverlayFrame
-	box     *tview.Flex
+	box     *ui.ModalBox
 	msgView *tview.TextView
 	event   model.EventModel
 	canJump bool
@@ -147,23 +147,20 @@ func NewDetailModal(cfg DetailModalConfig) *DetailModal {
 		instructions.SetBackgroundColor(pal.CanvasBg)
 	}
 
-	box := tview.NewFlex().SetDirection(tview.FlexRow).
+	inner := tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(metaTable, row+1, 0, false).
 		AddItem(msgView, 0, 1, true).
 		AddItem(instructions, 1, 0, false)
 	if mono {
-		box.SetBackgroundColor(tcell.ColorDefault)
+		inner.SetBackgroundColor(tcell.ColorDefault)
 	} else {
-		box.SetBackgroundColor(pal.CanvasBg)
+		inner.SetBackgroundColor(pal.CanvasBg)
 	}
+	inner.SetBorder(false)
 
 	title := fmt.Sprintf(" Event Detail: %s / %s ", ev.Type, emptyDash(ev.Reason))
-	box.SetBorder(true).
-		SetTitle(title).
-		SetTitleAlign(tview.AlignCenter)
-	ui.SetFlexFocused(box, true)
-	m.box = box
-	m.overlay = ui.NewOverlayFrame(box, 4, 3, 6, 6)
+	m.box = ui.NewModalBox(inner, title)
+	m.overlay = ui.NewOverlayFrame(m.box, 4, 3, 6, 6)
 
 	return m
 }
