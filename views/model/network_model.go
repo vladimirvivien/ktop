@@ -61,6 +61,8 @@ type NetworkSummary struct {
 	DropsPerSec          float64
 	ErrorsPerSec         float64
 	HasMetrics           bool
+	HasNetErrors         bool
+	MetricsSourceType    string
 }
 
 // NetworkSnapshot holds a complete point-in-time view of cluster network resources and traffic telemetry.
@@ -194,6 +196,7 @@ func ComputeNetworkSummary(svcs []ServiceModel, ings []IngressModel, nodes []Nod
 		ServicesTotal:  len(svcs),
 		IngressesTotal: len(ings),
 		HasMetrics:     hasMetrics,
+		HasNetErrors:   hasMetrics,
 	}
 	for _, svc := range svcs {
 		if svc.HasEndpointAlert() {

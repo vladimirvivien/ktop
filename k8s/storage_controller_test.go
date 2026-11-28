@@ -121,3 +121,47 @@ func TestController_GetStorageSnapshotAndRBACFallback(t *testing.T) {
 		t.Fatalf("unexpected degraded snapshot: %+v", snap2)
 	}
 }
+
+func TestController_GetStorageSnapshot_DegradesWithoutPrometheus(t *testing.T) {
+	pvc := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "db-data"},
+		Status: corev1.PersistentVolumeClaimStatus{
+			Phase:    corev1.ClaimBound,
+			Capacity: corev1.ResourceList{corev1.ResourceStorage: resource.MustParse("10Gi")},
+		},
+	}
+	node := readyTestNode("node-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// metrics-server source: returns PVCs but does not implement VolumeStatsProvider or claim Disk I/O.
+	fakeClient := fake.NewSimpleClientset(pvc, node)
+	ctrl := NewWithClient(fakeClient, AllNamespaces, "ctx", nil).Controller()
+	ctrl.SetMetricsSource(&fakeWorkloadsMetricsSource{sourceType: metrics.SourceTypeMetricsServer})
+	if err := ctrl.StartInformers(ctx, time.Second, time.Second); err != nil {
+		t.Fatalf("StartInformers: %v", err)
+	}
+	snap, err := ctrl.GetStorageSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("GetStorageSnapshot: %v", err)
+	}
+	if snap.Summary.MetricsSourceType != metrics.SourceTypeMetricsServer || snap.Summary.HasDiskIO || snap.Summary.HasVolumeStats {
+		t.Fatalf("expected degraded storage flags under metrics-server, got %+v", snap.Summary)
+	}
+	if len(snap.PVCs) != 1 {
+		t.Fatalf("expected 1 PVC under metrics-server, got %d", len(snap.PVCs))
+	}
+
+	// nil metrics source (--metrics-source=none)
+	cNone := NewWithClient(fake.NewSimpleClientset(pvc, node), AllNamespaces, "ctx", nil).Controller()
+	if err := cNone.StartInformers(ctx, time.Second, time.Second); err != nil {
+		t.Fatalf("StartInformers none: %v", err)
+	}
+	snapNone, err := cNone.GetStorageSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("GetStorageSnapshot none: %v", err)
+	}
+	if snapNone.Summary.MetricsSourceType != "" || snapNone.Summary.HasDiskIO || snapNone.Summary.HasVolumeStats || len(snapNone.PVCs) != 1 {
+		t.Fatalf("unexpected degraded snapshot under none source: %+v", snapNone.Summary)
+	}
+}

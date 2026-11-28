@@ -165,18 +165,23 @@ func (c *Controller) GetNetworkSnapshot(ctx context.Context) (model.NetworkSnaps
 	model.SortIngressModelsBy(ings, "NS", true)
 
 	var (
+		sourceType    string
 		perNodeErrors map[string]metrics.NetworkErrorRates
-		hasMetrics    bool
+		hasNetErrors  bool
+		hasNetIO      bool
 		nodeNetwork   []model.NodeNetworkModel
 	)
+	if c.metricsSource != nil {
+		sourceType = c.metricsSource.GetSourceInfo().Type
+	}
 	if np, ok := c.metricsSource.(metrics.NetworkErrorsProvider); ok {
 		if _, pn, err := np.GetClusterNetworkErrorRates(ctx); err == nil {
 			perNodeErrors = pn
-			hasMetrics = true
+			hasNetErrors = true
 		}
 	}
 
-	if c.metricsSource != nil && c.nodeInformer != nil {
+	if sourceType == metrics.SourceTypePrometheus && c.metricsSource != nil && c.nodeInformer != nil {
 		if nodes, err := c.nodeInformer.Lister().List(labels.Everything()); err == nil {
 			seenNodes := make(map[string]bool, len(nodes))
 			for _, node := range nodes {
@@ -188,7 +193,7 @@ func (c *Controller) GetNetworkSnapshot(ctx context.Context) (model.NetworkSnaps
 				if nm, mErr := c.metricsSource.GetNodeMetrics(ctx, node.Name); mErr == nil && nm != nil {
 					nn.RxRateBps = nm.NetworkRxRate
 					nn.TxRateBps = nm.NetworkTxRate
-					hasMetrics = true
+					hasNetIO = true
 				}
 				if er, ok := perNodeErrors[node.Name]; ok {
 					nn.RxDroppedSec = er.RxDroppedPerSec
@@ -197,6 +202,9 @@ func (c *Controller) GetNetworkSnapshot(ctx context.Context) (model.NetworkSnaps
 					nn.TxErrorsSec = er.TxErrorsPerSec
 				}
 				nodeNetwork = append(nodeNetwork, nn)
+			}
+			if len(nodes) == 0 && c.metricsSource.IsHealthy() {
+				hasNetIO = true
 			}
 			for nodeName, er := range perNodeErrors {
 				if !seenNodes[nodeName] {
@@ -215,7 +223,9 @@ func (c *Controller) GetNetworkSnapshot(ctx context.Context) (model.NetworkSnaps
 		return strings.Compare(a.NodeName, b.NodeName)
 	})
 
-	summary := model.ComputeNetworkSummary(svcs, ings, nodeNetwork, hasMetrics)
+	summary := model.ComputeNetworkSummary(svcs, ings, nodeNetwork, hasNetIO)
+	summary.HasNetErrors = hasNetErrors
+	summary.MetricsSourceType = sourceType
 	return model.NetworkSnapshot{
 		Summary:     summary,
 		Services:    svcs,

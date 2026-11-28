@@ -462,6 +462,15 @@ func (p *DetailPanel) drawInfoHeader() {
 		hintText = hintOpen + "[n]" + closeTag
 	}
 
+	cfsText := ui.FormatThrottleCell(pod.CPUThrottledPct)
+	if p.data.MetricsSourceType == metrics.SourceTypeMetricsServer || p.data.MetricsSourceType == "none" {
+		if mono {
+			cfsText = "n/a"
+		} else {
+			cfsText = fmt.Sprintf("[%s]n/a[-]", ui.TagFg(pal.StatusMuted))
+		}
+	}
+
 	// Build info items
 	items := []string{
 		fmt.Sprintf("%sStatus:%s %s%s", mutedOpen, valOpen, pod.Status, closeTag),
@@ -471,7 +480,7 @@ func (p *DetailPanel) drawInfoHeader() {
 		fmt.Sprintf("%sAge:%s %s%s", mutedOpen, valOpen, pod.TimeSince, closeTag),
 		fmt.Sprintf("%sRestarts:%s %d%s", mutedOpen, valOpen, totalRestarts, closeTag),
 		ui.FormatPSIInfo(pod.PSI, pod.NodePSIKernelSupported),
-		fmt.Sprintf("%sCFS:%s %s", mutedOpen, closeTag, ui.FormatThrottleCell(pod.CPUThrottledPct)),
+		fmt.Sprintf("%sCFS:%s %s", mutedOpen, closeTag, cfsText),
 	}
 
 	// Create a text view with all items on one line

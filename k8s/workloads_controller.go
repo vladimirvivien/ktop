@@ -57,6 +57,9 @@ func (c *Controller) GetWorkloadsSnapshot(ctx context.Context) (model.WorkloadsS
 	}
 
 	var snap model.WorkloadsSnapshot
+	if c.metricsSource != nil {
+		snap.MetricsSourceType = c.metricsSource.GetSourceInfo().Type
+	}
 	podIndex, hasMetrics := c.buildWorkloadPodIndex(ctx)
 	snap.HasMetrics = hasMetrics
 
@@ -521,7 +524,8 @@ func (c *Controller) buildWorkloadPodIndex(ctx context.Context) (*workloadPodInd
 
 	var metricsMap map[string]*metrics.PodMetrics
 	hasMetrics := false
-	if c.metricsSource != nil && c.metricsSource.IsHealthy() {
+	// Query even when IsHealthy() is initially false so MetricsServerSource warms up on first poll.
+	if c.metricsSource != nil {
 		if allMetrics, err := c.metricsSource.GetAllPodMetrics(ctx); err == nil {
 			hasMetrics = true
 			metricsMap = make(map[string]*metrics.PodMetrics, len(allMetrics))

@@ -56,19 +56,22 @@ type StorageClassModel struct {
 
 // StorageSummary aggregates cluster-wide PVC, PV, StorageClass, fill alert, and Disk I/O telemetry.
 type StorageSummary struct {
-	PVCsBound        int
-	PVCsPending      int
-	PVCsTotal        int
-	PVsBound         int
-	PVsAvailable     int
-	PVsReleased      int
-	PVsTotal         int
-	StorageClasses   int
-	HighFillCount    int
-	TotalCapacity    int64
-	TotalUsed        int64
-	DiskReadRateBps  float64
-	DiskWriteRateBps float64
+	PVCsBound         int
+	PVCsPending       int
+	PVCsTotal         int
+	PVsBound          int
+	PVsAvailable      int
+	PVsReleased       int
+	PVsTotal          int
+	StorageClasses    int
+	HighFillCount     int
+	TotalCapacity     int64
+	TotalUsed         int64
+	DiskReadRateBps   float64
+	DiskWriteRateBps  float64
+	HasVolumeStats    bool
+	HasDiskIO         bool
+	MetricsSourceType string
 }
 
 // StorageSnapshot holds a complete point-in-time view of cluster storage objects and volume stats.
@@ -208,12 +211,18 @@ func ComputeStorageSummary(pvcs []PVCModel, pvs []PVModel, scs []StorageClassMod
 			summary.PVCsPending++
 		}
 		summary.TotalCapacity += pvc.CapacityBytes
+		if pvc.HasUsage || pvc.HasInodes {
+			summary.HasVolumeStats = true
+		}
 		if pvc.HasUsage {
 			summary.TotalUsed += pvc.UsedBytes
 			if pvc.FillPct >= 85.0 {
 				summary.HighFillCount++
 			}
 		}
+	}
+	if diskReadBps > 0 || diskWriteBps > 0 {
+		summary.HasDiskIO = true
 	}
 	for _, pv := range pvs {
 		switch pv.Status {

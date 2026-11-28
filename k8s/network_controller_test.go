@@ -131,3 +131,40 @@ func TestController_GetNetworkSnapshotAndRBACFallback(t *testing.T) {
 		t.Fatalf("expected HasEndpoints=false when EndpointSlices forbidden, got %+v", snap2)
 	}
 }
+
+func TestController_GetNetworkSnapshot_DegradesWithoutPrometheus(t *testing.T) {
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "prod", Name: "web"},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, ClusterIP: "10.96.0.10"},
+	}
+	node := readyTestNode("node-1")
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// metrics-server source: HasMetrics and HasNetErrors remain false even with NodeMetrics present.
+	ctrl := NewWithClient(fake.NewSimpleClientset(svc, node), AllNamespaces, "ctx", nil).Controller()
+	ctrl.SetMetricsSource(&fakeWorkloadsMetricsSource{sourceType: metrics.SourceTypeMetricsServer})
+	if err := ctrl.StartInformers(ctx, time.Second, time.Second); err != nil {
+		t.Fatalf("StartInformers: %v", err)
+	}
+	snap, err := ctrl.GetNetworkSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("GetNetworkSnapshot: %v", err)
+	}
+	if snap.Summary.MetricsSourceType != metrics.SourceTypeMetricsServer || snap.Summary.HasMetrics || snap.Summary.HasNetErrors || len(snap.Services) != 1 {
+		t.Fatalf("expected degraded network summary under metrics-server, got %+v", snap.Summary)
+	}
+
+	// nil metrics source (--metrics-source=none)
+	cNone := NewWithClient(fake.NewSimpleClientset(svc, node), AllNamespaces, "ctx", nil).Controller()
+	if err := cNone.StartInformers(ctx, time.Second, time.Second); err != nil {
+		t.Fatalf("StartInformers none: %v", err)
+	}
+	snapNone, err := cNone.GetNetworkSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("GetNetworkSnapshot none: %v", err)
+	}
+	if snapNone.Summary.MetricsSourceType != "" || snapNone.Summary.HasMetrics || snapNone.Summary.HasNetErrors || len(snapNone.Services) != 1 {
+		t.Fatalf("unexpected degraded network summary under none source: %+v", snapNone.Summary)
+	}
+}

@@ -171,3 +171,51 @@ func TestStoragePage_RenderFilterAndYAMLModal(t *testing.T) {
 		t.Fatalf("expected PVC YAML modal closed on Esc, got:\n%s", ts.Text())
 	}
 }
+
+func TestStoragePage_DegradesWithoutPrometheus(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	for _, tc := range []struct {
+		name       string
+		sourceType string
+		wantNotice string
+	}{
+		{name: "metrics-server", sourceType: metrics.SourceTypeMetricsServer, wantNotice: "source: metrics-server (vol/disk: prom only)"},
+		{name: "none", sourceType: "", wantNotice: "metrics: none (vol/disk: prom only)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := application.New(nil, nil)
+			page := New(app, "Storage")
+			page.applySnapshot(model.StorageSnapshot{
+				Summary: model.StorageSummary{
+					PVCsBound:         1,
+					PVCsTotal:         1,
+					PVsBound:          1,
+					PVsTotal:          1,
+					StorageClasses:    1,
+					MetricsSourceType: tc.sourceType,
+				},
+			})
+
+			ts, err := ui.NewTestScreen(160, 12)
+			if err != nil {
+				t.Fatalf("NewTestScreen failed: %v", err)
+			}
+			t.Cleanup(ts.Close)
+
+			ts.Draw(page.GetRootView())
+			text := ts.Text()
+			if !strings.Contains(text, "Disk I/O: n/a") {
+				t.Fatalf("expected muted 'Disk I/O: n/a', got:\n%s", text)
+			}
+			if strings.Contains(text, "0B/s") {
+				t.Fatalf("did not expect fake 0B/s under %s:\n%s", tc.name, text)
+			}
+			if !strings.Contains(text, tc.wantNotice) {
+				t.Fatalf("expected notice %q, got:\n%s", tc.wantNotice, text)
+			}
+		})
+	}
+}

@@ -106,8 +106,21 @@ func (p *summaryPanel) render() {
 	if s.TotalCapacity > 0 {
 		parts = append(parts, fmt.Sprintf("%sUsed:%s %s%s/%s%s", lblOpen, resetTag, valOpen, ui.FormatBytes(s.TotalUsed), ui.FormatBytes(s.TotalCapacity), resetTag))
 	}
-	parts = append(parts, fmt.Sprintf("%sDisk I/O:%s %sR %s  W %s%s",
-		lblOpen, resetTag, valOpen, ui.FormatBytesRate(s.DiskReadRateBps), ui.FormatBytesRate(s.DiskWriteRateBps), resetTag))
+	diskIOText := fmt.Sprintf("%sDisk I/O:%s %sn/a%s", lblOpen, resetTag, mutedOpen, resetTag)
+	if s.HasDiskIO {
+		diskIOText = fmt.Sprintf("%sDisk I/O:%s %sR %s  W %s%s",
+			lblOpen, resetTag, valOpen, ui.FormatBytesRate(s.DiskReadRateBps), ui.FormatBytesRate(s.DiskWriteRateBps), resetTag)
+	}
+	parts = append(parts, diskIOText)
+
+	if !s.HasVolumeStats && !s.HasDiskIO {
+		switch s.MetricsSourceType {
+		case "metrics-server":
+			parts = append(parts, fmt.Sprintf("%ssource: metrics-server (vol/disk: prom only)%s", mutedOpen, resetTag))
+		case "", "none":
+			parts = append(parts, fmt.Sprintf("%smetrics: none (vol/disk: prom only)%s", mutedOpen, resetTag))
+		}
+	}
 
 	p.text.SetText(" " + strings.Join(parts, sep))
 }

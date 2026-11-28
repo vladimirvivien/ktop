@@ -108,6 +108,8 @@ type WorkloadSummaryModel struct {
 	JobsRunning       int
 	JobsCompleted     int
 	JobsFailed        int
+	HasMetrics        bool
+	MetricsSourceType string
 }
 
 // DeploymentModel represents an apps/v1 Deployment in workload views.
@@ -204,11 +206,12 @@ type JobModel struct {
 
 // WorkloadsSnapshot holds a point-in-time snapshot of all cluster workload lists.
 type WorkloadsSnapshot struct {
-	Deployments  []DeploymentModel
-	StatefulSets []StatefulSetModel
-	DaemonSets   []DaemonSetModel
-	Jobs         []JobModel
-	HasMetrics   bool
+	Deployments       []DeploymentModel
+	StatefulSets      []StatefulSetModel
+	DaemonSets        []DaemonSetModel
+	Jobs              []JobModel
+	HasMetrics        bool
+	MetricsSourceType string
 }
 
 // WorkloadDetailData contains full detail state for any single workload instance.
@@ -650,7 +653,10 @@ func ComputePodsUsage(pods []*PodModel, hasMetrics bool) WorkloadUsage {
 
 // ComputeWorkloadSummary computes top-level counts from snap, optionally filtered by namespace substring.
 func ComputeWorkloadSummary(snap WorkloadsSnapshot, nsFilter string) WorkloadSummaryModel {
-	var summary WorkloadSummaryModel
+	summary := WorkloadSummaryModel{
+		HasMetrics:        snap.HasMetrics,
+		MetricsSourceType: snap.MetricsSourceType,
+	}
 	filterLower := strings.ToLower(strings.TrimSpace(nsFilter))
 	matchesNS := func(ns string) bool {
 		if filterLower == "" {

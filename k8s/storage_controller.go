@@ -81,10 +81,17 @@ func (c *Controller) GetStorageSnapshot(ctx context.Context) (model.StorageSnaps
 		return model.StorageSnapshot{}, ctx.Err()
 	}
 
+	sourceType := ""
+	if c.metricsSource != nil {
+		sourceType = c.metricsSource.GetSourceInfo().Type
+	}
+
 	var volStats map[string]metrics.VolumeStats
+	var hasVolumeStats bool
 	if vp, ok := c.metricsSource.(metrics.VolumeStatsProvider); ok {
-		if stats, err := vp.GetAllVolumeStats(ctx); err == nil {
+		if stats, err := vp.GetAllVolumeStats(ctx); err == nil && len(stats) > 0 {
 			volStats = stats
+			hasVolumeStats = true
 		}
 	}
 
@@ -143,8 +150,11 @@ func (c *Controller) GetStorageSnapshot(ctx context.Context) (model.StorageSnaps
 		return strings.Compare(a.Name, b.Name)
 	})
 
-	var diskReadBps, diskWriteBps float64
-	if c.metricsSource != nil && c.nodeInformer != nil {
+	var (
+		diskReadBps, diskWriteBps float64
+		hasDiskIO                 bool
+	)
+	if sourceType == metrics.SourceTypePrometheus && c.metricsSource != nil && c.nodeInformer != nil {
 		if nodes, err := c.nodeInformer.Lister().List(labels.Everything()); err == nil {
 			for _, node := range nodes {
 				if node == nil {
@@ -153,12 +163,19 @@ func (c *Controller) GetStorageSnapshot(ctx context.Context) (model.StorageSnaps
 				if nm, mErr := c.metricsSource.GetNodeMetrics(ctx, node.Name); mErr == nil && nm != nil {
 					diskReadBps += nm.DiskReadRate
 					diskWriteBps += nm.DiskWriteRate
+					hasDiskIO = true
 				}
+			}
+			if len(nodes) == 0 && c.metricsSource.IsHealthy() {
+				hasDiskIO = true
 			}
 		}
 	}
 
 	summary := model.ComputeStorageSummary(pvcs, pvs, scs, diskReadBps, diskWriteBps)
+	summary.HasVolumeStats = hasVolumeStats
+	summary.HasDiskIO = hasDiskIO
+	summary.MetricsSourceType = sourceType
 	return model.StorageSnapshot{
 		Summary:        summary,
 		PVCs:           pvcs,

@@ -165,3 +165,47 @@ func TestNetworkPage_RenderFilterAndYAMLModal(t *testing.T) {
 		t.Fatalf("expected Service YAML modal closed on Esc, got:\n%s", ts.Text())
 	}
 }
+
+func TestNetworkPage_DegradesWithoutPrometheus(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	for _, tc := range []struct {
+		name       string
+		sourceType string
+		wantNotice string
+	}{
+		{name: "metrics-server", sourceType: "metrics-server", wantNotice: "source: metrics-server (net I/O: prom only)"},
+		{name: "none", sourceType: "", wantNotice: "metrics: none (net I/O: prom only)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := application.New(nil, nil)
+			page := New(app, "Network")
+			page.applySnapshot(model.NetworkSnapshot{
+				Summary: model.NetworkSummary{
+					ServicesTotal:     2,
+					IngressesTotal:    1,
+					MetricsSourceType: tc.sourceType,
+				},
+			})
+
+			ts, err := ui.NewTestScreen(160, 12)
+			if err != nil {
+				t.Fatalf("NewTestScreen failed: %v", err)
+			}
+			t.Cleanup(ts.Close)
+
+			ts.Draw(page.GetRootView())
+			text := ts.Text()
+			for _, want := range []string{"Net I/O: n/a", "Drops: n/a", "Errs: n/a", tc.wantNotice} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("expected %q on degraded Network screen, got:\n%s", want, text)
+				}
+			}
+			if strings.Contains(text, "0.0/s") || strings.Contains(text, "0B/s") {
+				t.Fatalf("did not expect fake zero rates under %s:\n%s", tc.name, text)
+			}
+		})
+	}
+}

@@ -437,6 +437,9 @@ func (p *Page) renderSummary() {
 		summary := p.liveSnap.Summary
 		if summary.PVCsTotal == 0 && summary.PVsTotal == 0 && (len(p.liveSnap.PVCs) > 0 || len(p.liveSnap.PVs) > 0) {
 			summary = model.ComputeStorageSummary(p.liveSnap.PVCs, p.liveSnap.PVs, p.liveSnap.StorageClasses, summary.DiskReadRateBps, summary.DiskWriteRateBps)
+			summary.HasVolumeStats = p.liveSnap.Summary.HasVolumeStats || summary.HasVolumeStats
+			summary.HasDiskIO = p.liveSnap.Summary.HasDiskIO || summary.HasDiskIO
+			summary.MetricsSourceType = p.liveSnap.Summary.MetricsSourceType
 		}
 		p.summary.DrawBody(summary)
 		return
@@ -461,6 +464,9 @@ func (p *Page) renderSummary() {
 		p.liveSnap.Summary.DiskReadRateBps,
 		p.liveSnap.Summary.DiskWriteRateBps,
 	)
+	summary.HasVolumeStats = p.liveSnap.Summary.HasVolumeStats || summary.HasVolumeStats
+	summary.HasDiskIO = p.liveSnap.Summary.HasDiskIO || summary.HasDiskIO
+	summary.MetricsSourceType = p.liveSnap.Summary.MetricsSourceType
 	p.summary.DrawBody(summary)
 }
 

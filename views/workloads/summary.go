@@ -155,5 +155,16 @@ func (p *summaryPanel) render() {
 		completedJobText, slash,
 		failedJobText,
 	)
+	if !p.summary.HasMetrics {
+		notice := "metrics: unavailable"
+		if p.summary.MetricsSourceType == "" || p.summary.MetricsSourceType == "none" {
+			notice = "metrics: none"
+		}
+		if mono {
+			line += sep + notice
+		} else {
+			line += sep + mutedOpen + notice + resetTag
+		}
+	}
 	p.text.SetText(line)
 }

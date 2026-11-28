@@ -101,22 +101,38 @@ func (p *summaryPanel) render() {
 			lblOpen, resetTag, valOpen, ui.FormatBytesRate(s.ClusterRxRateBps), ui.FormatBytesRate(s.ClusterTxRateBps), resetTag)
 	}
 
-	dropsColor := okOpen
-	if s.DropsPerSec > 0 {
-		dropsColor = warnOpen
-	}
-	errsColor := okOpen
-	if s.ErrorsPerSec > 0 {
-		errsColor = errOpen
+	dropErrText := fmt.Sprintf("%sDrops:%s %sn/a%s  %sErrs:%s %sn/a%s",
+		lblOpen, resetTag, mutedOpen, resetTag,
+		lblOpen, resetTag, mutedOpen, resetTag,
+	)
+	if s.HasNetErrors {
+		dropsColor := okOpen
+		if s.DropsPerSec > 0 {
+			dropsColor = warnOpen
+		}
+		errsColor := okOpen
+		if s.ErrorsPerSec > 0 {
+			errsColor = errOpen
+		}
+		dropErrText = fmt.Sprintf("%sDrops:%s %s%.1f/s%s  %sErrs:%s %s%.1f/s%s",
+			lblOpen, resetTag, dropsColor, s.DropsPerSec, resetTag,
+			lblOpen, resetTag, errsColor, s.ErrorsPerSec, resetTag)
 	}
 
 	parts := []string{
 		svcText,
 		fmt.Sprintf("%sIngresses:%s %s%d%s", lblOpen, resetTag, valOpen, s.IngressesTotal, resetTag),
 		netIOText,
-		fmt.Sprintf("%sDrops:%s %s%.1f/s%s  %sErrs:%s %s%.1f/s%s",
-			lblOpen, resetTag, dropsColor, s.DropsPerSec, resetTag,
-			lblOpen, resetTag, errsColor, s.ErrorsPerSec, resetTag),
+		dropErrText,
+	}
+
+	if !s.HasMetrics && !s.HasNetErrors {
+		switch s.MetricsSourceType {
+		case "metrics-server":
+			parts = append(parts, fmt.Sprintf("%ssource: metrics-server (net I/O: prom only)%s", mutedOpen, resetTag))
+		case "", "none":
+			parts = append(parts, fmt.Sprintf("%smetrics: none (net I/O: prom only)%s", mutedOpen, resetTag))
+		}
 	}
 
 	p.text.SetText(" " + strings.Join(parts, sep))

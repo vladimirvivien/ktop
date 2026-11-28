@@ -21,6 +21,8 @@ import (
 type fakeWorkloadsMetricsSource struct {
 	metricsMap map[string]*metrics.PodMetrics
 	history    map[string]*metrics.ResourceHistory
+	sourceType string
+	unhealthy  bool
 }
 
 func (f *fakeWorkloadsMetricsSource) GetNodeMetrics(context.Context, string) (*metrics.NodeMetrics, error) {
@@ -36,6 +38,7 @@ func (f *fakeWorkloadsMetricsSource) GetMetricsForPod(_ context.Context, pod met
 	return f.metricsMap[pod.GetNamespace()+"/"+pod.GetName()], nil
 }
 func (f *fakeWorkloadsMetricsSource) GetAllPodMetrics(context.Context) ([]*metrics.PodMetrics, error) {
+	f.unhealthy = false
 	out := make([]*metrics.PodMetrics, 0, len(f.metricsMap))
 	for _, m := range f.metricsMap {
 		out = append(out, m)
@@ -43,9 +46,13 @@ func (f *fakeWorkloadsMetricsSource) GetAllPodMetrics(context.Context) ([]*metri
 	return out, nil
 }
 func (f *fakeWorkloadsMetricsSource) GetAvailableMetrics() []string { return []string{"cpu", "memory"} }
-func (f *fakeWorkloadsMetricsSource) IsHealthy() bool               { return true }
+func (f *fakeWorkloadsMetricsSource) IsHealthy() bool               { return !f.unhealthy }
 func (f *fakeWorkloadsMetricsSource) GetSourceInfo() metrics.SourceInfo {
-	return metrics.SourceInfo{Type: metrics.SourceTypePrometheus, Healthy: true}
+	st := f.sourceType
+	if st == "" {
+		st = metrics.SourceTypePrometheus
+	}
+	return metrics.SourceInfo{Type: st, Healthy: !f.unhealthy}
 }
 func (f *fakeWorkloadsMetricsSource) SetHealthCallback(func(bool, metrics.SourceInfo)) {}
 func (f *fakeWorkloadsMetricsSource) GetNodeHistory(context.Context, string, metrics.HistoryQuery) (*metrics.ResourceHistory, error) {
@@ -241,5 +248,79 @@ func TestWorkloadsController_LateRefreshRegistrationStartsHandler(t *testing.T) 
 		case <-deadline:
 			t.Fatal("timed out waiting for late-registered workloads handler to deliver Deployment")
 		}
+	}
+}
+
+func TestWorkloadsController_ColdStartMetricsServerAndNone(t *testing.T) {
+	depUID := types.UID("dep-cold-1")
+	rsUID := types.UID("rs-cold-1")
+	replicas := int32(1)
+	dep := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web", UID: depUID},
+		Spec: appsv1.DeploymentSpec{
+			Replicas: &replicas,
+			Selector: &metav1.LabelSelector{MatchLabels: map[string]string{"app": "web"}},
+		},
+		Status: appsv1.DeploymentStatus{Replicas: 1, ReadyReplicas: 1, AvailableReplicas: 1},
+	}
+	rs := &appsv1.ReplicaSet{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "web-rs", UID: rsUID,
+			OwnerReferences: []metav1.OwnerReference{{Kind: "Deployment", Name: "web", UID: depUID}},
+		},
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "default", Name: "web-rs-1", Labels: map[string]string{"app": "web"},
+			OwnerReferences: []metav1.OwnerReference{{Kind: "ReplicaSet", Name: "web-rs", UID: rsUID}},
+		},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	// Cold-start metrics-server (IsHealthy() starts false, transitions true on GetAllPodMetrics).
+	ctrlMS := NewWithClient(fake.NewSimpleClientset(dep, rs, pod), AllNamespaces, "ctx", nil).Controller()
+	ctrlMS.SetMetricsSource(&fakeWorkloadsMetricsSource{
+		sourceType: metrics.SourceTypeMetricsServer,
+		unhealthy:  true,
+		metricsMap: map[string]*metrics.PodMetrics{
+			"default/web-rs-1": {
+				Namespace: "default",
+				PodName:   "web-rs-1",
+				Containers: []metrics.ContainerMetrics{{
+					Name:        "web",
+					CPUUsage:    resource.NewMilliQuantity(120, resource.DecimalSI),
+					MemoryUsage: resource.NewQuantity(64*1024*1024, resource.BinarySI),
+				}},
+			},
+		},
+	})
+	if err := ctrlMS.StartInformers(ctx, time.Second, time.Second); err != nil {
+		t.Fatalf("StartInformers: %v", err)
+	}
+	snapMS, err := ctrlMS.GetWorkloadsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("GetWorkloadsSnapshot: %v", err)
+	}
+	if !snapMS.HasMetrics || snapMS.MetricsSourceType != metrics.SourceTypeMetricsServer {
+		t.Fatalf("expected HasMetrics=true and SourceTypeMetricsServer, got HasMetrics=%v Type=%q", snapMS.HasMetrics, snapMS.MetricsSourceType)
+	}
+	if !snapMS.Deployments[0].Usage.HasCPU || snapMS.Deployments[0].Usage.CPU.MilliValue() != 120 {
+		t.Fatalf("expected cold-start workload CPU usage 120m, got %+v", snapMS.Deployments[0].Usage)
+	}
+
+	// nil metrics source (--metrics-source=none)
+	ctrlNone := NewWithClient(fake.NewSimpleClientset(dep, rs, pod), AllNamespaces, "ctx", nil).Controller()
+	if err := ctrlNone.StartInformers(ctx, time.Second, time.Second); err != nil {
+		t.Fatalf("StartInformers none: %v", err)
+	}
+	snapNone, err := ctrlNone.GetWorkloadsSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("GetWorkloadsSnapshot none: %v", err)
+	}
+	if snapNone.HasMetrics || snapNone.MetricsSourceType != "" || snapNone.Deployments[0].Usage.HasCPU {
+		t.Fatalf("expected degraded workloads snapshot under none source, got %+v", snapNone)
 	}
 }

@@ -426,6 +426,8 @@ func (p *Page) renderSummary() {
 		summary := p.liveSnap.Summary
 		if summary.ServicesTotal == 0 && summary.IngressesTotal == 0 && (len(p.liveSnap.Services) > 0 || len(p.liveSnap.Ingresses) > 0) {
 			summary = model.ComputeNetworkSummary(p.liveSnap.Services, p.liveSnap.Ingresses, p.liveSnap.NodeNetwork, summary.HasMetrics)
+			summary.HasNetErrors = p.liveSnap.Summary.HasNetErrors || summary.HasNetErrors
+			summary.MetricsSourceType = p.liveSnap.Summary.MetricsSourceType
 		}
 		p.summary.DrawBody(summary)
 		return
@@ -443,7 +445,10 @@ func (p *Page) renderSummary() {
 			scopedIngs = append(scopedIngs, ing)
 		}
 	}
-	p.summary.DrawBody(model.ComputeNetworkSummary(scopedSvcs, scopedIngs, p.liveSnap.NodeNetwork, p.liveSnap.Summary.HasMetrics))
+	summary := model.ComputeNetworkSummary(scopedSvcs, scopedIngs, p.liveSnap.NodeNetwork, p.liveSnap.Summary.HasMetrics)
+	summary.HasNetErrors = p.liveSnap.Summary.HasNetErrors
+	summary.MetricsSourceType = p.liveSnap.Summary.MetricsSourceType
+	p.summary.DrawBody(summary)
 }
 
 // IsFilterEditing reports whether any child table filter input is actively editing.

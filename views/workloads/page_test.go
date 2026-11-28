@@ -281,3 +281,44 @@ func TestWorkloadsPage_ColorConsistencyWithOverview(t *testing.T) {
 		t.Fatalf("Summary label color = %v, want DataPrimary (%v)", labelFG, pal.DataPrimary)
 	}
 }
+
+func TestWorkloadsPage_DegradesWithoutMetrics(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	for _, tc := range []struct {
+		name       string
+		sourceType string
+		wantNotice string
+	}{
+		{name: "none", sourceType: "", wantNotice: "metrics: none"},
+		{name: "metrics-server-unavailable", sourceType: "metrics-server", wantNotice: "metrics: unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := application.New(nil, nil)
+			page := New(app, "Workloads")
+			page.applySnapshot(model.WorkloadsSnapshot{
+				HasMetrics:        false,
+				MetricsSourceType: tc.sourceType,
+				Deployments: []model.DeploymentModel{
+					{Namespace: "default", Name: "web", Desired: 1, Ready: 1, Available: 1, Age: "1h", Status: "Ready"},
+				},
+			})
+
+			ts, err := ui.NewTestScreen(160, 20)
+			if err != nil {
+				t.Fatalf("NewTestScreen failed: %v", err)
+			}
+			t.Cleanup(ts.Close)
+
+			ts.Draw(page.GetRootView())
+			text := ts.Text()
+			for _, want := range []string{"web", "n/a", tc.wantNotice} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("expected %q on degraded Workloads screen, got:\n%s", want, text)
+				}
+			}
+		})
+	}
+}
