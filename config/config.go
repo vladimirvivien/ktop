@@ -289,7 +289,7 @@ func NormalizeColorMode(mode string) (string, error) {
 
 // NormalizePage validates and canonicalizes a top-level TUI page identifier.
 func NormalizePage(page string) (string, error) {
-	return normalizeOption(page, "overview", "page", ValidPages, "overview, workloads, events, storage, network")
+	return normalizeOption(page, "overview", "page", ValidPages, "overview, workloads, storage, network, events")
 }
 
 // NormalizeKSMMode validates and canonicalizes the kube-state-metrics enrichment mode.

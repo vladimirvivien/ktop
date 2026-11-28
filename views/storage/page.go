@@ -258,7 +258,7 @@ func (s *storageTable[T]) GetChildrenViews() []tview.Primitive {
 }
 func (s *storageTable[T]) SetFocused(focused bool) { ui.SetFlexFocused(s.root, focused) }
 
-// Page is the top-level [4] Storage view showing Summary, PersistentVolumeClaims, and PersistentVolumes.
+// Page is the top-level [3] Storage view showing Summary, PersistentVolumeClaims, and PersistentVolumes.
 type Page struct {
 	app             *application.Application
 	title           string

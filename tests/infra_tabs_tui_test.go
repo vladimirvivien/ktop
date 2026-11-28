@@ -29,9 +29,9 @@ func TestMultiPage_FiveTabsStorageAndNetworkNavigation(t *testing.T) {
 	app := application.New(nil, nil)
 	overviewPanel := overview.New(app, "Overview")
 	workloadsPanel := newTestPagePanel("Workloads", "WORKLOADS_PAGE_BODY")
-	eventsPanel := newTestPagePanel("Events", "EVENTS_PAGE_BODY")
 	storagePanel := storage.New(app, "Storage")
 	networkPanel := network.New(app, "Network")
+	eventsPanel := newTestPagePanel("Events", "EVENTS_PAGE_BODY")
 
 	app.RegisterPage(application.PageDescriptor{
 		ID:         "overview",
@@ -50,17 +50,9 @@ func TestMultiPage_FiveTabsStorageAndNetworkNavigation(t *testing.T) {
 		ChildNames: []string{"workloads"},
 	})
 	app.RegisterPage(application.PageDescriptor{
-		ID:         "events",
-		Title:      "Events",
-		Key:        '3',
-		RootType:   application.PageEvents,
-		Panel:      eventsPanel,
-		ChildNames: []string{"events"},
-	})
-	app.RegisterPage(application.PageDescriptor{
 		ID:         "storage",
 		Title:      "Storage",
-		Key:        '4',
+		Key:        '3',
 		RootType:   application.PageStorage,
 		Panel:      storagePanel,
 		ChildNames: []string{"pvcs", "pvs"},
@@ -68,10 +60,18 @@ func TestMultiPage_FiveTabsStorageAndNetworkNavigation(t *testing.T) {
 	app.RegisterPage(application.PageDescriptor{
 		ID:         "network",
 		Title:      "Network",
-		Key:        '5',
+		Key:        '4',
 		RootType:   application.PageNetwork,
 		Panel:      networkPanel,
 		ChildNames: []string{"services", "ingresses"},
+	})
+	app.RegisterPage(application.PageDescriptor{
+		ID:         "events",
+		Title:      "Events",
+		Key:        '5',
+		RootType:   application.PageEvents,
+		Panel:      eventsPanel,
+		ChildNames: []string{"events"},
 	})
 
 	if err := app.Setup(context.Background()); err != nil {
@@ -106,13 +106,13 @@ func TestMultiPage_FiveTabsStorageAndNetworkNavigation(t *testing.T) {
 
 	ts.Draw(app.RootPrimitive())
 	initial := ts.Text()
-	for _, want := range []string{"[1] Overview", "[2] Workloads", "[3] Events", "[4] Storage", "[5] Network", "[1-5] page"} {
+	for _, want := range []string{"[1] Overview", "[2] Workloads", "[3] Storage", "[4] Network", "[5] Events", "[1-5] page"} {
 		if !strings.Contains(initial, want) {
 			t.Fatalf("expected %q on initial 5-tab screen, got:\n%s", want, initial)
 		}
 	}
 
-	sendAppKey(ts, app, tcell.KeyRune, '4', tcell.ModNone)
+	sendAppKey(ts, app, tcell.KeyRune, '3', tcell.ModNone)
 	if app.ActivePageID() != "storage" {
 		t.Fatalf("expected ActivePageID() = 'storage', got %q", app.ActivePageID())
 	}
@@ -122,7 +122,7 @@ func TestMultiPage_FiveTabsStorageAndNetworkNavigation(t *testing.T) {
 		}
 	}
 
-	sendAppKey(ts, app, tcell.KeyRune, '5', tcell.ModNone)
+	sendAppKey(ts, app, tcell.KeyRune, '4', tcell.ModNone)
 	if app.ActivePageID() != "network" {
 		t.Fatalf("expected ActivePageID() = 'network', got %q", app.ActivePageID())
 	}
@@ -132,14 +132,22 @@ func TestMultiPage_FiveTabsStorageAndNetworkNavigation(t *testing.T) {
 		}
 	}
 
+	sendAppKey(ts, app, tcell.KeyRune, '5', tcell.ModNone)
+	if app.ActivePageID() != "events" {
+		t.Fatalf("expected ActivePageID() = 'events', got %q", app.ActivePageID())
+	}
+	if !strings.Contains(ts.Text(), "EVENTS_PAGE_BODY") {
+		t.Fatalf("expected Events body on tab 5, got:\n%s", ts.Text())
+	}
+
 	sendAppKey(ts, app, tcell.KeyRune, '>', tcell.ModShift)
 	if app.ActivePageID() != "overview" {
-		t.Fatalf("expected '>' to wrap from network to overview, got %q", app.ActivePageID())
+		t.Fatalf("expected '>' to wrap from events to overview, got %q", app.ActivePageID())
 	}
 
 	sendAppKey(ts, app, tcell.KeyRune, '<', tcell.ModShift)
-	if app.ActivePageID() != "network" {
-		t.Fatalf("expected '<' to wrap from overview to network, got %q", app.ActivePageID())
+	if app.ActivePageID() != "events" {
+		t.Fatalf("expected '<' to wrap from overview to events, got %q", app.ActivePageID())
 	}
 }
 

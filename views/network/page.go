@@ -258,7 +258,7 @@ func (n *networkTable[T]) GetChildrenViews() []tview.Primitive {
 }
 func (n *networkTable[T]) SetFocused(focused bool) { ui.SetFlexFocused(n.root, focused) }
 
-// Page is the top-level [5] Network view showing Summary, Services, and Ingresses.
+// Page is the top-level [4] Network view showing Summary, Services, and Ingresses.
 type Page struct {
 	app             *application.Application
 	title           string

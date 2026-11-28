@@ -19,7 +19,7 @@ const (
 	eventYAMLModalID   = "event-yaml-modal"
 )
 
-// Page is the top-level [3] Events cluster-wide chronological event stream view.
+// Page is the top-level [5] Events cluster-wide chronological event stream view.
 type Page struct {
 	app             *application.Application
 	title           string

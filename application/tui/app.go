@@ -71,20 +71,11 @@ func NewRunner(ctx context.Context, k8sC *k8s.Client, metricsSource metrics.Metr
 		Panel:      workloadsPage,
 		ChildNames: []string{"deployments", "statefulsets", "daemonsets", "jobs"},
 	})
-	eventsPage := events.New(app, "Events")
-	app.RegisterPage(application.PageDescriptor{
-		ID:         "events",
-		Title:      "Events",
-		Key:        '3',
-		RootType:   application.PageEvents,
-		Panel:      eventsPage,
-		ChildNames: []string{"events"},
-	})
 	storagePage := storage.New(app, "Storage")
 	app.RegisterPage(application.PageDescriptor{
 		ID:         "storage",
 		Title:      "Storage",
-		Key:        '4',
+		Key:        '3',
 		RootType:   application.PageStorage,
 		Panel:      storagePage,
 		ChildNames: []string{"pvcs", "pvs"},
@@ -93,10 +84,19 @@ func NewRunner(ctx context.Context, k8sC *k8s.Client, metricsSource metrics.Metr
 	app.RegisterPage(application.PageDescriptor{
 		ID:         "network",
 		Title:      "Network",
-		Key:        '5',
+		Key:        '4',
 		RootType:   application.PageNetwork,
 		Panel:      networkPage,
 		ChildNames: []string{"services", "ingresses"},
+	})
+	eventsPage := events.New(app, "Events")
+	app.RegisterPage(application.PageDescriptor{
+		ID:         "events",
+		Title:      "Events",
+		Key:        '5',
+		RootType:   application.PageEvents,
+		Panel:      eventsPage,
+		ChildNames: []string{"events"},
 	})
 	if opts.InitialPage != "" {
 		if err := app.SetInitialPage(opts.InitialPage); err != nil {

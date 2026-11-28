@@ -55,7 +55,7 @@ Additional control plane components (apiserver, etcd, scheduler, controller-mana
 | `--sort-pods` | Initial sort column and order for pods (e.g. `-Memory`, `+CPU`) |
 | `--theme` | UI color theme: `auto` (default), `dark`, `light`, `ansi`, or `monochrome` |
 | `--color-mode` | Terminal color depth override: `auto` (default), `truecolor`, `256`, `16`, or `none` |
-| `--page` | Initial TUI page to display: `overview` (default), `workloads`, `events`, `storage`, or `network` |
+| `--page` | Initial TUI page to display: `overview` (default), `workloads`, `storage`, `network`, or `events` |
 
 ## Non-Interactive (`--noui`) Flags
 
