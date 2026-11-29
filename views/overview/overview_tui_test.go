@@ -327,3 +327,60 @@ func TestClusterSummary_VisibleBelow45Rows(t *testing.T) {
 		}
 	}
 }
+
+func TestOverviewPanels_PersistLastSelectedIdentityOnFocus(t *testing.T) {
+	nodeCols := []string{"NAME", "STATUS", "CPU", "MEM"}
+	np := NewNodePanel(nil, " Nodes ").(*nodePanel)
+	np.DrawHeader(nodeCols)
+	nodes := testNodeFixtures()
+	np.DrawBody(nodes)
+
+	// Focus selects row 1 (control-plane-1) when never selected before.
+	np.list.Focus(nil)
+	if row, _ := np.list.GetSelection(); row != 1 {
+		t.Fatalf("expected initial Node focus row 1, got %d", row)
+	}
+
+	// Select worker-node-1 (row 2), blur, then prepend a node while unfocused and re-focus.
+	np.list.Select(2, 0)
+	np.list.Blur()
+	np.Clear()
+	extraNode := nodes[0]
+	extraNode.Name = "aaa-first-node"
+	np.DrawBody([]model.NodeModel{extraNode, nodes[0], nodes[1]})
+
+	np.list.Focus(nil)
+	if row, _ := np.list.GetSelection(); row != 3 {
+		t.Fatalf("expected Node focus to restore worker-node-1 at row 3, got %d", row)
+	}
+	if name := np.getNodeNameFromRow(3); name != "worker-node-1" {
+		t.Fatalf("expected row 3 to be worker-node-1, got %q", name)
+	}
+
+	// Repeat for Pods panel across Clear() + reordered DrawBody().
+	podCols := []string{"NAMESPACE", "POD", "CPU", "MEMORY"}
+	pp := NewPodPanel(nil, " Pods ").(*podPanel)
+	pp.DrawHeader(podCols)
+	pods := testPodFixtures()
+	pp.DrawBody(pods)
+
+	pp.list.Focus(nil)
+	if row, _ := pp.list.GetSelection(); row != 1 {
+		t.Fatalf("expected initial Pod focus row 1, got %d", row)
+	}
+	pp.list.Select(2, 0) // kube-system/coredns-64897985d
+	pp.list.Blur()
+	pp.Clear()
+	extraPod := pods[0]
+	extraPod.Namespace = "aaa-ns"
+	extraPod.Name = "aaa-pod"
+	pp.DrawBody([]model.PodModel{extraPod, pods[0], pods[1]})
+
+	pp.list.Focus(nil)
+	if row, _ := pp.list.GetSelection(); row != 3 {
+		t.Fatalf("expected Pod focus to restore kube-system/coredns at row 3, got %d", row)
+	}
+	if ns, name := pp.getPodInfoFromRow(3); ns != "kube-system" || name != "coredns-64897985d" {
+		t.Fatalf("expected row 3 to be kube-system/coredns-64897985d, got %s/%s", ns, name)
+	}
+}

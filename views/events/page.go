@@ -67,18 +67,14 @@ func (p *Page) Layout(_ any) {
 	p.table.SetBorders(false)
 	ui.StyleTable(p.table)
 	p.table.SetFocusFunc(func() {
-		p.table.SetSelectable(true, false)
-		p.table.SetSelectedStyle(ui.SelectedRowStyle())
-		if p.table.GetRowCount() > 1 {
-			row, col := p.table.GetSelection()
-			if row < 1 {
-				row = 1
-			}
-			p.table.Select(row, col)
+		if p.tableCtrl != nil {
+			p.tableCtrl.OnFocus()
 		}
 	})
 	p.table.SetBlurFunc(func() {
-		p.table.SetSelectable(false, false)
+		if p.tableCtrl != nil {
+			p.tableCtrl.OnBlur()
+		}
 	})
 
 	colKeys := map[string]rune{
@@ -274,7 +270,7 @@ func (p *Page) drawHeader() {
 }
 
 func (p *Page) redraw() {
-	selRow, selCol := p.table.GetSelection()
+	p.tableCtrl.BeginRedraw()
 
 	nsLower := strings.ToLower(strings.TrimSpace(p.namespaceFilter))
 	hasNS := nsLower != ""
@@ -323,8 +319,10 @@ func (p *Page) redraw() {
 	pal := ui.ActivePalette()
 	mono := ui.IsMonochrome()
 
+	keys := make([]string, 0, len(visible))
 	for i, ev := range visible {
 		rowIdx := i + 1
+		keys = append(keys, eventRowKey(ev))
 		rowColor := pal.DataSecondary
 		typeColor := pal.StatusOK
 		if ev.IsWarning() {
@@ -354,20 +352,23 @@ func (p *Page) redraw() {
 		p.table.SetCell(rowIdx, p.colMap["MESSAGE"], ui.NewDataCell(msg).SetTextColor(rowColor).SetExpansion(1))
 	}
 
-	if len(visible) > 0 && p.table.HasFocus() {
-		if selRow < 1 {
-			selRow = 1
-		} else if selRow > len(visible) {
-			selRow = len(visible)
-		}
-		p.table.Select(selRow, selCol)
-	}
+	p.tableCtrl.EndRedraw(keys)
 
 	p.updateTableTitle()
 	p.renderSummary()
 	if p.app != nil {
 		p.app.Refresh()
 	}
+}
+
+func eventRowKey(ev model.EventModel) string {
+	if ev.UID != "" {
+		return ev.UID
+	}
+	if ev.Name != "" {
+		return ev.EffectiveNamespace() + "/" + ev.Name
+	}
+	return ev.EffectiveNamespace() + "/" + ev.ObjectRef() + "/" + ev.Reason + "/" + ev.Message
 }
 
 func (p *Page) renderSummary() {

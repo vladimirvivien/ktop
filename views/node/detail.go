@@ -181,6 +181,16 @@ func (p *DetailPanel) Layout(_ any) {
 		p.podsTable.SetBorder(false)
 		p.podsTable.SetBorders(false)
 		ui.StyleTable(p.podsTable)
+		p.podsTable.SetFocusFunc(func() {
+			if p.podsTableCtrl != nil {
+				p.podsTableCtrl.OnFocus()
+			}
+		})
+		p.podsTable.SetBlurFunc(func() {
+			if p.podsTableCtrl != nil {
+				p.podsTableCtrl.OnBlur()
+			}
+		})
 
 		podColumnToKey := map[string]rune{
 			"NAMESPACE": 'n',
@@ -337,6 +347,9 @@ func (p *DetailPanel) DrawBody(data any) {
 	if newNodeName != p.currentNodeName {
 		if p.podsExpanded {
 			p.CollapseExpanded()
+		}
+		if p.podsTableCtrl != nil {
+			p.podsTableCtrl.ResetSelection()
 		}
 		p.resetSparklines()
 		p.peakNetRate = 0 // Reset adaptive scaling peaks
@@ -766,8 +779,13 @@ func (p *DetailPanel) drawSystemDetailSection() {
 
 // drawPodsTable draws the scrollable pods table
 func (p *DetailPanel) drawPodsTable() {
-	// Save current selection before clearing
-	selectedRow, selectedCol := p.podsTable.GetSelection()
+	var keys []string
+	if p.podsTableCtrl != nil {
+		p.podsTableCtrl.BeginRedraw()
+		defer func() {
+			p.podsTableCtrl.EndRedraw(keys)
+		}()
+	}
 
 	p.podsTable.Clear()
 	ui.StyleTable(p.podsTable)
@@ -846,8 +864,10 @@ func (p *DetailPanel) drawPodsTable() {
 		warnColor = tcell.ColorDefault
 		errColor = tcell.ColorDefault
 	}
+	keys = make([]string, 0, len(p.filteredPods))
 	for row, pod := range p.filteredPods {
 		rowIdx := row + 1 // Offset for header
+		keys = append(keys, pod.Namespace+"/"+pod.Name)
 
 		readyStr := fmt.Sprintf("%d/%d", pod.ReadyContainers, pod.TotalContainers)
 
@@ -878,17 +898,6 @@ func (p *DetailPanel) drawPodsTable() {
 		p.podsTable.SetCell(rowIdx, 6, ui.NewDataCell(memStr).SetTextColor(cellColor))
 		p.podsTable.SetCell(rowIdx, 7, ui.NewDataCell(pod.TimeSince).SetTextColor(mutedColor))
 	}
-
-	// Restore selection (clamped to valid range)
-	if len(p.filteredPods) > 0 {
-		maxRow := len(p.filteredPods)
-		if selectedRow < 1 {
-			selectedRow = 1 // Minimum is first data row
-		} else if selectedRow > maxRow {
-			selectedRow = maxRow
-		}
-		p.podsTable.Select(selectedRow, selectedCol)
-	}
 }
 
 // Helper functions
@@ -906,8 +915,10 @@ func (p *DetailPanel) DrawFooter(_ any) {}
 // Clear clears the panel
 func (p *DetailPanel) Clear() {
 	if p.podsTable != nil {
-		p.podsTable.Clear()
-		ui.StyleTable(p.podsTable)
+		p.podsTableCtrl.PreserveAndClear(func() {
+			p.podsTable.Clear()
+			ui.StyleTable(p.podsTable)
+		})
 	}
 }
 

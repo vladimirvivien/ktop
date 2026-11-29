@@ -28,6 +28,7 @@ type storageTableConfig[T any] struct {
 	sortFn         func(items []T, col string, asc bool)
 	filterMatchFn  func(item T, nsLower string) bool
 	filterCellsFn  func(item T) []string
+	keyFn          func(item T) string
 	cellFn         func(item T, col string, pal theme.Palette, mono bool) *tview.TableCell
 	yamlInfoFn     func(item T) (title string, obj any)
 	yankTargetFn   func(item T) string
@@ -66,18 +67,14 @@ func (s *storageTable[T]) layout() {
 	s.table.SetBorders(false)
 	ui.StyleTable(s.table)
 	s.table.SetFocusFunc(func() {
-		s.table.SetSelectable(true, false)
-		s.table.SetSelectedStyle(ui.SelectedRowStyle())
-		if s.table.GetRowCount() > 1 {
-			row, col := s.table.GetSelection()
-			if row < 1 {
-				row = 1
-			}
-			s.table.Select(row, col)
+		if s.ctrl != nil {
+			s.ctrl.OnFocus()
 		}
 	})
 	s.table.SetBlurFunc(func() {
-		s.table.SetSelectable(false, false)
+		if s.ctrl != nil {
+			s.ctrl.OnBlur()
+		}
 	})
 
 	s.ctrl = ui.NewTableController(s.table, ui.TableControllerConfig{
@@ -166,7 +163,7 @@ func (s *storageTable[T]) setItems(items []T) {
 }
 
 func (s *storageTable[T]) applyItems() {
-	selRow, selCol := s.table.GetSelection()
+	s.ctrl.BeginRedraw()
 
 	sorted := slices.Clone(s.allItems)
 	sortCol, sortAsc := s.ctrl.GetSortParams()
@@ -201,22 +198,21 @@ func (s *storageTable[T]) applyItems() {
 
 	pal := ui.ActivePalette()
 	mono := ui.IsMonochrome()
+	keys := make([]string, 0, len(visible))
 	for i, item := range visible {
 		rowIdx := i + 1
+		if s.cfg.keyFn != nil {
+			keys = append(keys, s.cfg.keyFn(item))
+		} else {
+			keys = append(keys, "")
+		}
 		for _, col := range s.cfg.columns {
 			colIdx := s.colMap[col]
 			s.table.SetCell(rowIdx, colIdx, s.cfg.cellFn(item, col, pal, mono))
 		}
 	}
 
-	if len(visible) > 0 && s.table.HasFocus() {
-		if selRow < 1 {
-			selRow = 1
-		} else if selRow > len(visible) {
-			selRow = len(visible)
-		}
-		s.table.Select(selRow, selCol)
-	}
+	s.ctrl.EndRedraw(keys)
 }
 
 func (s *storageTable[T]) redraw() {
@@ -331,6 +327,9 @@ func (p *Page) Layout(_ any) {
 		filterCellsFn: func(pvc model.PVCModel) []string {
 			return []string{pvc.Namespace, pvc.Name, pvc.Status, pvc.StorageClass, pvc.VolumeName}
 		},
+		keyFn: func(pvc model.PVCModel) string {
+			return pvc.Namespace + "/" + pvc.Name
+		},
 		cellFn: renderPVCCell,
 		yamlInfoFn: func(pvc model.PVCModel) (string, any) {
 			var src any = pvc.Raw
@@ -374,6 +373,9 @@ func (p *Page) Layout(_ any) {
 		},
 		filterCellsFn: func(pv model.PVModel) []string {
 			return []string{pv.Name, pv.Status, pv.StorageClass, pv.ClaimRef, strings.Join(pv.AccessModes, ",")}
+		},
+		keyFn: func(pv model.PVModel) string {
+			return pv.Name
 		},
 		cellFn: renderPVCell,
 		yamlInfoFn: func(pv model.PVModel) (string, any) {

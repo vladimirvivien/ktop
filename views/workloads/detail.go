@@ -18,11 +18,12 @@ type PodSelectedCallback func(namespace, podName string)
 
 // DetailPanel displays detailed rollout/spec metadata, owned pods, and events for a workload.
 type DetailPanel struct {
-	root            *tview.Flex
-	data            *model.WorkloadDetailData
-	laidout         bool
-	layoutBuilt     bool
-	expandedSection string
+	root               *tview.Flex
+	data               *model.WorkloadDetailData
+	currentWorkloadKey string
+	laidout            bool
+	layoutBuilt        bool
+	expandedSection    string
 
 	lastHeightCategory int
 
@@ -47,6 +48,7 @@ type DetailPanel struct {
 	podsTableCtrl *ui.TableController
 	filteredPods  []*model.PodModel
 	eventsTable   *tview.Table
+	eventsSel     ui.TableSelection
 
 	onPodSelected         PodSelectedCallback
 	onBack                func()
@@ -177,6 +179,16 @@ func (p *DetailPanel) Layout(_ any) {
 	p.podsTable.SetBorder(false)
 	p.podsTable.SetBorders(false)
 	ui.StyleTable(p.podsTable)
+	p.podsTable.SetFocusFunc(func() {
+		if p.podsTableCtrl != nil {
+			p.podsTableCtrl.OnFocus()
+		}
+	})
+	p.podsTable.SetBlurFunc(func() {
+		if p.podsTableCtrl != nil {
+			p.podsTableCtrl.OnBlur()
+		}
+	})
 
 	podColKeys := map[string]rune{
 		"POD":    'p',
@@ -242,6 +254,13 @@ func (p *DetailPanel) Layout(_ any) {
 	p.eventsTable.SetBorder(false)
 	p.eventsTable.SetBorders(false)
 	ui.StyleTable(p.eventsTable)
+	p.eventsSel.Attach(p.eventsTable)
+	p.eventsTable.SetFocusFunc(func() {
+		p.eventsSel.OnFocus(p.eventsTable)
+	})
+	p.eventsTable.SetBlurFunc(func() {
+		p.eventsSel.OnBlur(p.eventsTable)
+	})
 	p.eventsTable.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if event.Key() == tcell.KeyRune && (event.Rune() == 'x' || event.Rune() == 'X') {
 			p.toggleExpand("events")
@@ -299,12 +318,16 @@ func (p *DetailPanel) DrawFooter(_ any) {}
 
 func (p *DetailPanel) Clear() {
 	if p.podsTable != nil {
-		p.podsTable.Clear()
-		ui.StyleTable(p.podsTable)
+		p.podsTableCtrl.PreserveAndClear(func() {
+			p.podsTable.Clear()
+			ui.StyleTable(p.podsTable)
+		})
 	}
 	if p.eventsTable != nil {
-		p.eventsTable.Clear()
-		ui.StyleTable(p.eventsTable)
+		p.eventsSel.PreserveAndClear(p.eventsTable, func() {
+			p.eventsTable.Clear()
+			ui.StyleTable(p.eventsTable)
+		})
 	}
 }
 
@@ -318,6 +341,15 @@ func (p *DetailPanel) DrawBody(data any) {
 		return
 	}
 	p.data = detail
+
+	newKey := fmt.Sprintf("%s/%s/%s", detail.Kind, detail.Namespace, detail.Name)
+	if newKey != p.currentWorkloadKey {
+		p.currentWorkloadKey = newKey
+		if p.podsTableCtrl != nil {
+			p.podsTableCtrl.ResetSelection()
+		}
+		p.eventsSel.Reset()
+	}
 
 	if !p.layoutBuilt {
 		p.buildLayout()
@@ -483,25 +515,15 @@ func (p *DetailPanel) updateFocusVisuals() {
 	for i, panel := range p.focusablePanels {
 		ui.SetFlexFocused(panel, i == p.focusedChildIdx)
 	}
-	p.podsTable.SetSelectable(p.focusedChildIdx == 1, false)
 	if p.focusedChildIdx == 1 {
-		p.podsTable.SetSelectedStyle(ui.SelectedRowStyle())
-		if p.podsTable.GetRowCount() > 1 {
-			r, c := p.podsTable.GetSelection()
-			if r < 1 {
-				p.podsTable.Select(1, c)
-			}
-		}
+		p.podsTableCtrl.OnFocus()
+	} else {
+		p.podsTableCtrl.OnBlur()
 	}
-	p.eventsTable.SetSelectable(p.focusedChildIdx == 2, false)
 	if p.focusedChildIdx == 2 {
-		p.eventsTable.SetSelectedStyle(ui.SelectedRowStyle())
-		if p.eventsTable.GetRowCount() > 1 {
-			r, c := p.eventsTable.GetSelection()
-			if r < 1 {
-				p.eventsTable.Select(1, c)
-			}
-		}
+		p.eventsSel.OnFocus(p.eventsTable)
+	} else {
+		p.eventsSel.OnBlur(p.eventsTable)
 	}
 
 	if p.setAppFocus != nil && p.focusedChildIdx >= 0 && p.focusedChildIdx < len(p.focusableItems) {
@@ -907,7 +929,13 @@ func (p *DetailPanel) drawPodsTable() {
 	if p.data == nil {
 		return
 	}
-	selRow, selCol := p.podsTable.GetSelection()
+	var keys []string
+	if p.podsTableCtrl != nil {
+		p.podsTableCtrl.BeginRedraw()
+		defer func() {
+			p.podsTableCtrl.EndRedraw(keys)
+		}()
+	}
 	p.podsTable.Clear()
 	ui.StyleTable(p.podsTable)
 
@@ -963,8 +991,10 @@ func (p *DetailPanel) drawPodsTable() {
 		errColor = tcell.ColorDefault
 	}
 
+	keys = make([]string, 0, len(filtered))
 	for i, pod := range filtered {
 		row := i + 1
+		keys = append(keys, pod.Namespace+"/"+pod.Name)
 		rowColor := ui.GetRowColorForStatus(pod.Status, "pod")
 		ready := fmt.Sprintf("%d/%d", pod.ReadyContainers, pod.TotalContainers)
 		rstColor := okColor
@@ -1001,21 +1031,18 @@ func (p *DetailPanel) drawPodsTable() {
 		p.podsTable.SetCell(row, 6, ui.NewDataCell(memText).SetTextColor(memColor))
 		p.podsTable.SetCell(row, 7, ui.NewDataCell(pod.TimeSince).SetTextColor(rowColor))
 	}
-
-	if len(filtered) > 0 && p.focusedChildIdx == 1 {
-		if selRow < 1 {
-			selRow = 1
-		} else if selRow > len(filtered) {
-			selRow = len(filtered)
-		}
-		p.podsTable.Select(selRow, selCol)
-	}
 }
 
 func (p *DetailPanel) drawEventsTable() {
 	if p.data == nil {
 		return
 	}
+	var keys []string
+	p.eventsSel.BeginRedraw(p.eventsTable)
+	defer func() {
+		p.eventsSel.EndRedraw(p.eventsTable, keys)
+	}()
+
 	p.eventsTable.Clear()
 	ui.StyleTable(p.eventsTable)
 
@@ -1054,8 +1081,16 @@ func (p *DetailPanel) drawEventsTable() {
 		return
 	}
 
+	keys = make([]string, 0, len(p.data.Events))
 	for i, evt := range p.data.Events {
 		row := i + 1
+		key := string(evt.UID)
+		if key == "" && evt.Name != "" {
+			key = evt.Namespace + "/" + evt.Name
+		} else if key == "" {
+			key = fmt.Sprintf("%s/%s/%s/%s", evt.Namespace, evt.InvolvedObject.Name, evt.Reason, evt.Message)
+		}
+		keys = append(keys, key)
 		typeColor := normalColor
 		typeText := evt.Type
 		attrs := tcell.AttrNone

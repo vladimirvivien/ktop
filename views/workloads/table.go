@@ -66,18 +66,14 @@ func (w *workloadTable[T]) Layout(_ any) {
 	w.table.SetBorders(false)
 	ui.StyleTable(w.table)
 	w.table.SetFocusFunc(func() {
-		w.table.SetSelectable(true, false)
-		w.table.SetSelectedStyle(ui.SelectedRowStyle())
-		if w.table.GetRowCount() > 1 {
-			row, col := w.table.GetSelection()
-			if row < 1 {
-				row = 1
-			}
-			w.table.Select(row, col)
+		if w.tableCtrl != nil {
+			w.tableCtrl.OnFocus()
 		}
 	})
 	w.table.SetBlurFunc(func() {
-		w.table.SetSelectable(false, false)
+		if w.tableCtrl != nil {
+			w.tableCtrl.OnBlur()
+		}
 	})
 
 	w.tableCtrl = ui.NewTableController(w.table, ui.TableControllerConfig{
@@ -159,7 +155,7 @@ func (w *workloadTable[T]) DrawBody(data any) {
 		return
 	}
 
-	selRow, selCol := w.table.GetSelection()
+	w.tableCtrl.BeginRedraw()
 
 	w.allItems = slices.Clone(items)
 	sorted := slices.Clone(items)
@@ -198,8 +194,19 @@ func (w *workloadTable[T]) DrawBody(data any) {
 	w.DrawHeader(w.cfg.columns)
 	w.updateTitle(len(filtered))
 
+	keys := make([]string, 0, len(filtered))
 	for i, item := range filtered {
 		rowIdx := i + 1
+		var key string
+		if w.cfg.nameFn != nil {
+			key = w.cfg.nameFn(item)
+		}
+		if w.cfg.namespaceFn != nil {
+			if ns := w.cfg.namespaceFn(item); ns != "" {
+				key = ns + "/" + key
+			}
+		}
+		keys = append(keys, key)
 		rowColor := ui.ActivePalette().DataSecondary
 		if ui.IsMonochrome() {
 			rowColor = tcell.ColorDefault
@@ -214,14 +221,7 @@ func (w *workloadTable[T]) DrawBody(data any) {
 		}
 	}
 
-	if len(filtered) > 0 && w.table.HasFocus() {
-		if selRow < 1 {
-			selRow = 1
-		} else if selRow > len(filtered) {
-			selRow = len(filtered)
-		}
-		w.table.Select(selRow, selCol)
-	}
+	w.tableCtrl.EndRedraw(keys)
 }
 
 func (w *workloadTable[T]) redraw() {
@@ -246,7 +246,9 @@ func (w *workloadTable[T]) Count() int {
 func (w *workloadTable[T]) DrawFooter(_ any) {}
 func (w *workloadTable[T]) Clear() {
 	if w.table != nil {
-		w.table.Clear()
+		w.tableCtrl.PreserveAndClear(func() {
+			w.table.Clear()
+		})
 	}
 }
 func (w *workloadTable[T]) GetTitle() string                    { return w.cfg.title }

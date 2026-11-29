@@ -206,6 +206,16 @@ func (p *DetailPanel) Layout(_ any) {
 		p.containersTable.SetBorder(false)
 		p.containersTable.SetBorders(false)
 		ui.StyleTable(p.containersTable)
+		p.containersTable.SetFocusFunc(func() {
+			if p.containersTableCtrl != nil {
+				p.containersTableCtrl.OnFocus()
+			}
+		})
+		p.containersTable.SetBlurFunc(func() {
+			if p.containersTableCtrl != nil {
+				p.containersTableCtrl.OnBlur()
+			}
+		})
 
 		containerColToKey := map[string]rune{
 			"CONTAINER": 'o',
@@ -395,6 +405,9 @@ func (p *DetailPanel) DrawBody(data any) {
 	if newPodKey != p.currentPodKey {
 		if p.containersExpanded {
 			p.CollapseExpanded()
+		}
+		if p.containersTableCtrl != nil {
+			p.containersTableCtrl.ResetSelection()
 		}
 		p.resetSparklines()
 		p.peakDiskRate = 0 // Reset adaptive scaling peak
@@ -974,8 +987,13 @@ func (p *DetailPanel) drawPodDetailSection() {
 
 // drawContainersTable draws the scrollable containers table
 func (p *DetailPanel) drawContainersTable() {
-	// Save current selection before clearing
-	selectedRow, selectedCol := p.containersTable.GetSelection()
+	var keys []string
+	if p.containersTableCtrl != nil {
+		p.containersTableCtrl.BeginRedraw()
+		defer func() {
+			p.containersTableCtrl.EndRedraw(keys)
+		}()
+	}
 
 	p.containersTable.Clear()
 	ui.StyleTable(p.containersTable)
@@ -1046,8 +1064,10 @@ func (p *DetailPanel) drawContainersTable() {
 	}
 
 	// Draw containers
+	keys = make([]string, 0, len(p.filteredContainers))
 	for row, container := range p.filteredContainers {
 		rowIdx := row + 1 // Offset for header
+		keys = append(keys, container.Name)
 
 		stateText := container.State
 		stateColor := okColor
@@ -1133,15 +1153,6 @@ func (p *DetailPanel) drawContainersTable() {
 		p.containersTable.SetCell(rowIdx, 6, ui.NewDataCell(memStr).SetTextColor(memColor))
 		p.containersTable.SetCell(rowIdx, 7, ui.NewDataCell(ui.FormatThrottleCell(container.CPUThrottledPct)).SetTextColor(cellColor))
 	}
-
-	// Restore selection (clamped to valid range)
-	maxRow := len(p.filteredContainers)
-	if selectedRow < 1 {
-		selectedRow = 1 // Minimum is first data row
-	} else if selectedRow > maxRow {
-		selectedRow = maxRow
-	}
-	p.containersTable.Select(selectedRow, selectedCol)
 }
 
 // DrawFooter draws the footer
@@ -1150,8 +1161,10 @@ func (p *DetailPanel) DrawFooter(_ any) {}
 // Clear clears the panel
 func (p *DetailPanel) Clear() {
 	if p.containersTable != nil {
-		p.containersTable.Clear()
-		ui.StyleTable(p.containersTable)
+		p.containersTableCtrl.PreserveAndClear(func() {
+			p.containersTable.Clear()
+			ui.StyleTable(p.containersTable)
+		})
 	}
 }
 

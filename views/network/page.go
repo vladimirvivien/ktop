@@ -28,6 +28,7 @@ type networkTableConfig[T any] struct {
 	sortFn         func(items []T, col string, asc bool)
 	namespaceFn    func(T) string
 	filterCellsFn  func(T) []string
+	keyFn          func(T) string
 	cellFn         func(item T, col string, pal theme.Palette, mono bool) *tview.TableCell
 	yamlInfoFn     func(item T) (title string, obj any)
 	yankTargetFn   func(item T) string
@@ -66,18 +67,14 @@ func (n *networkTable[T]) layout() {
 	n.table.SetBorders(false)
 	ui.StyleTable(n.table)
 	n.table.SetFocusFunc(func() {
-		n.table.SetSelectable(true, false)
-		n.table.SetSelectedStyle(ui.SelectedRowStyle())
-		if n.table.GetRowCount() > 1 {
-			row, col := n.table.GetSelection()
-			if row < 1 {
-				row = 1
-			}
-			n.table.Select(row, col)
+		if n.ctrl != nil {
+			n.ctrl.OnFocus()
 		}
 	})
 	n.table.SetBlurFunc(func() {
-		n.table.SetSelectable(false, false)
+		if n.ctrl != nil {
+			n.ctrl.OnBlur()
+		}
 	})
 
 	n.ctrl = ui.NewTableController(n.table, ui.TableControllerConfig{
@@ -166,7 +163,7 @@ func (n *networkTable[T]) setItems(items []T) {
 }
 
 func (n *networkTable[T]) applyItems() {
-	selRow, selCol := n.table.GetSelection()
+	n.ctrl.BeginRedraw()
 
 	sorted := slices.Clone(n.allItems)
 	sortCol, sortAsc := n.ctrl.GetSortParams()
@@ -201,22 +198,21 @@ func (n *networkTable[T]) applyItems() {
 
 	pal := ui.ActivePalette()
 	mono := ui.IsMonochrome()
+	keys := make([]string, 0, len(visible))
 	for i, item := range visible {
 		rowIdx := i + 1
+		if n.cfg.keyFn != nil {
+			keys = append(keys, n.cfg.keyFn(item))
+		} else {
+			keys = append(keys, "")
+		}
 		for _, col := range n.cfg.columns {
 			colIdx := n.colMap[col]
 			n.table.SetCell(rowIdx, colIdx, n.cfg.cellFn(item, col, pal, mono))
 		}
 	}
 
-	if len(visible) > 0 && n.table.HasFocus() {
-		if selRow < 1 {
-			selRow = 1
-		} else if selRow > len(visible) {
-			selRow = len(visible)
-		}
-		n.table.Select(selRow, selCol)
-	}
+	n.ctrl.EndRedraw(keys)
 }
 
 func (n *networkTable[T]) redraw() {
@@ -327,6 +323,9 @@ func (p *Page) Layout(_ any) {
 		filterCellsFn: func(svc model.ServiceModel) []string {
 			return []string{svc.Namespace, svc.Name, svc.Type, svc.ClusterIP, svc.ExternalIP, svc.Ports}
 		},
+		keyFn: func(svc model.ServiceModel) string {
+			return svc.Namespace + "/" + svc.Name
+		},
 		cellFn: renderServiceCell,
 		yamlInfoFn: func(svc model.ServiceModel) (string, any) {
 			var src any = svc.Raw
@@ -363,6 +362,9 @@ func (p *Page) Layout(_ any) {
 		namespaceFn:    func(ing model.IngressModel) string { return ing.Namespace },
 		filterCellsFn: func(ing model.IngressModel) []string {
 			return []string{ing.Namespace, ing.Name, ing.ClassName, strings.Join(ing.Hosts, ","), ing.Address, ing.Ports}
+		},
+		keyFn: func(ing model.IngressModel) string {
+			return ing.Namespace + "/" + ing.Name
 		},
 		cellFn: renderIngressCell,
 		yamlInfoFn: func(ing model.IngressModel) (string, any) {

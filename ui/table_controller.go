@@ -21,6 +21,190 @@ type TableControllerConfig struct {
 	OnExpand           func()             // Callback for 'x' table expand / restore toggle.
 }
 
+// TableSelection tracks the selected row by resource identity (with row-index
+// fallback) across focus changes, clears, and live refreshes.
+type TableSelection struct {
+	table       *tview.Table
+	hasSelected bool
+	isFocused   bool
+	rebuilding  bool
+	managedKeys bool
+	lastKey     string
+	lastRow     int
+	lastCol     int
+	rowKeys     []string
+}
+
+// Attach subscribes to selection changes on table so arrow navigation updates
+// selection memory immediately.
+func (s *TableSelection) Attach(table *tview.Table) {
+	s.table = table
+	if table == nil {
+		return
+	}
+	table.SetSelectionChangedFunc(func(row, col int) {
+		s.Record(row, col)
+	})
+}
+
+// Record stores the given 1-based data row selection and its associated resource key.
+func (s *TableSelection) Record(row, col int) {
+	if s.rebuilding || row < 1 {
+		return
+	}
+	if s.managedKeys && (len(s.rowKeys) == 0 || row-1 >= len(s.rowKeys)) {
+		return
+	}
+	s.hasSelected = true
+	s.lastRow = row
+	s.lastCol = col
+	if row-1 >= 0 && row-1 < len(s.rowKeys) && s.rowKeys[row-1] != "" {
+		s.lastKey = s.rowKeys[row-1]
+	} else {
+		s.lastKey = ""
+	}
+}
+
+// Reset forgets the previously selected item while preserving current focus state.
+func (s *TableSelection) Reset() {
+	focused := s.isFocused
+	table := s.table
+	if table != nil {
+		s.rebuilding = true
+		table.Select(0, 0)
+	}
+	*s = TableSelection{
+		table:     table,
+		isFocused: focused,
+	}
+}
+
+// OnFocus enables row selection on table and selects the first row if never
+// selected or restores the last selected item.
+func (s *TableSelection) OnFocus(table *tview.Table) {
+	s.isFocused = true
+	if table == nil {
+		return
+	}
+	table.SetSelectable(true, false)
+	table.SetSelectedStyle(SelectedRowStyle())
+
+	dataRows := s.dataRowCount(table)
+	if dataRows <= 0 {
+		return
+	}
+	row, col := s.resolve(dataRows)
+	s.selectLocked(table, row, col)
+}
+
+// OnBlur captures the current selection before disabling table selectability.
+func (s *TableSelection) OnBlur(table *tview.Table) {
+	if table != nil && (s.isFocused || table.HasFocus()) && !s.rebuilding && s.dataRowCount(table) > 0 {
+		if r, c := table.GetSelection(); r >= 1 {
+			s.Record(r, c)
+		}
+	}
+	s.isFocused = false
+	if table != nil {
+		table.SetSelectable(false, false)
+	}
+}
+
+// PreserveAndClear captures the active selection and suppresses spurious clear
+// callbacks while clearFn resets the table contents.
+func (s *TableSelection) PreserveAndClear(table *tview.Table, clearFn func()) {
+	if !s.rebuilding && table != nil && (s.isFocused || table.HasFocus()) && s.dataRowCount(table) > 0 {
+		if r, c := table.GetSelection(); r >= 1 {
+			s.Record(r, c)
+		}
+	}
+	prev := s.rebuilding
+	s.rebuilding = true
+	if clearFn != nil {
+		clearFn()
+	}
+	s.rebuilding = prev
+}
+
+// BeginRedraw captures any active selection before table cells are rebuilt.
+func (s *TableSelection) BeginRedraw(table *tview.Table) {
+	if !s.rebuilding && table != nil && (s.isFocused || table.HasFocus()) && s.dataRowCount(table) > 0 {
+		if r, c := table.GetSelection(); r >= 1 {
+			s.Record(r, c)
+		}
+	}
+	s.rebuilding = true
+}
+
+// EndRedraw installs the new ordered row keys (index 0 corresponds to row 1)
+// and restores selection when focused.
+func (s *TableSelection) EndRedraw(table *tview.Table, keys []string) {
+	s.managedKeys = true
+	s.rowKeys = slices.Clone(keys)
+	s.rebuilding = false
+	if len(keys) == 0 || table == nil {
+		return
+	}
+	if s.isFocused || table.HasFocus() {
+		row, col := s.resolve(len(keys))
+		s.selectLocked(table, row, col)
+	}
+}
+
+func (s *TableSelection) dataRowCount(table *tview.Table) int {
+	if s.managedKeys {
+		return len(s.rowKeys)
+	}
+	if table == nil {
+		return 0
+	}
+	return max(0, table.GetRowCount()-1)
+}
+
+func (s *TableSelection) selectLocked(table *tview.Table, row, col int) {
+	prev := s.rebuilding
+	s.rebuilding = true
+	table.Select(row, col)
+	s.rebuilding = prev
+
+	s.hasSelected = true
+	s.lastRow = row
+	s.lastCol = col
+	if row-1 >= 0 && row-1 < len(s.rowKeys) && s.rowKeys[row-1] != "" {
+		s.lastKey = s.rowKeys[row-1]
+	} else {
+		s.lastKey = ""
+	}
+}
+
+func (s *TableSelection) resolve(dataRows int) (int, int) {
+	if dataRows <= 0 {
+		return 0, 0
+	}
+	col := s.lastCol
+	if col < 0 {
+		col = 0
+	}
+	if !s.hasSelected {
+		return 1, 0
+	}
+	if s.lastKey != "" {
+		for i, k := range s.rowKeys {
+			if i < dataRows && k == s.lastKey {
+				return i + 1, col
+			}
+		}
+		return 1, 0
+	}
+	row := s.lastRow
+	if row < 1 {
+		row = 1
+	} else if row > dataRows {
+		row = dataRows
+	}
+	return row, col
+}
+
 // TableController manages sorting, filtering, and header indicators for tabular panels
 type TableController struct {
 	table              *tview.Table
@@ -30,6 +214,7 @@ type TableController struct {
 	keyToColumn        map[rune]string
 	filter             *FilterState
 	visibleCols        []string
+	selection          TableSelection
 	onRedraw           func()
 	onSelect           func(row int) bool
 	onYank             func(row int) bool
@@ -55,7 +240,59 @@ func NewTableController(table *tview.Table, cfg TableControllerConfig) *TableCon
 	for col, key := range cfg.ColumnToKey {
 		tc.keyToColumn[key] = col
 	}
+	tc.selection.Attach(table)
 	return tc
+}
+
+// OnFocus enables row selection on the managed table and restores or initializes selection.
+func (tc *TableController) OnFocus() {
+	if tc == nil {
+		return
+	}
+	tc.selection.OnFocus(tc.table)
+}
+
+// OnBlur captures the current selection before disabling row selection.
+func (tc *TableController) OnBlur() {
+	if tc == nil {
+		return
+	}
+	tc.selection.OnBlur(tc.table)
+}
+
+// PreserveAndClear runs clearFn while preserving selection memory across Clear calls.
+func (tc *TableController) PreserveAndClear(clearFn func()) {
+	if tc == nil {
+		if clearFn != nil {
+			clearFn()
+		}
+		return
+	}
+	tc.selection.PreserveAndClear(tc.table, clearFn)
+}
+
+// BeginRedraw marks the start of a table rebuild, preserving any active selection.
+func (tc *TableController) BeginRedraw() {
+	if tc == nil {
+		return
+	}
+	tc.selection.BeginRedraw(tc.table)
+}
+
+// EndRedraw completes a table rebuild with the new ordered row keys and restores selection if focused.
+func (tc *TableController) EndRedraw(keys []string) {
+	if tc == nil {
+		return
+	}
+	tc.selection.EndRedraw(tc.table, keys)
+}
+
+// ResetSelection clears saved selection memory (for instance when switching resource targets).
+func (tc *TableController) ResetSelection() {
+	if tc == nil {
+		return
+	}
+	tc.selection.Reset()
 }
 
 // GetSortParams returns current sort column and ascending direction

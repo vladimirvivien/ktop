@@ -104,8 +104,10 @@ func (p *podPanel) GetVisibleColumns() []string {
 func (p *podPanel) SetVisibleColumns(cols []string) {
 	p.listCols = cols
 	if p.list != nil {
-		p.list.Clear()
-		p.DrawHeader(cols)
+		p.tableCtrl.PreserveAndClear(func() {
+			p.list.Clear()
+			p.DrawHeader(cols)
+		})
 		if len(p.currentData) > 0 {
 			p.DrawBody(p.currentData)
 		}
@@ -156,12 +158,14 @@ func (p *podPanel) Layout(_ any) {
 		p.list.SetBorders(false)
 		ui.StyleTable(p.list)
 		p.list.SetFocusFunc(func() {
-			p.list.SetSelectable(true, false)
-			p.list.SetSelectedStyle(ui.SelectedRowStyle())
-			p.list.Select(1, 0) // Select row 1 (first data row), column 0
+			if p.tableCtrl != nil {
+				p.tableCtrl.OnFocus()
+			}
 		})
 		p.list.SetBlurFunc(func() {
-			p.list.SetSelectable(false, false)
+			if p.tableCtrl != nil {
+				p.tableCtrl.OnBlur()
+			}
 		})
 
 		podColumnToKey := map[string]rune{
@@ -307,6 +311,7 @@ func (p *podPanel) DrawBody(data any) {
 
 	// Store the data for re-sorting
 	p.currentData = pods
+	p.tableCtrl.BeginRedraw()
 
 	// Sort pods according to current sort state
 	sortCol, sortAsc := p.GetSortParams()
@@ -354,8 +359,10 @@ func (p *podPanel) DrawBody(data any) {
 	p.updateTitle(len(filteredPods))
 
 	rowIdx := 0
+	keys := make([]string, 0, len(filteredPods))
 	for _, pod := range filteredPods {
 		rowIdx++ // offset for header row
+		keys = append(keys, pod.Namespace+"/"+pod.Name)
 
 		// Determine row color based on pod status
 		// Unhealthy pods get their status color for the entire row
@@ -603,14 +610,17 @@ func (p *podPanel) DrawBody(data any) {
 			}
 		}
 	}
+	p.tableCtrl.EndRedraw(keys)
 }
 
 func (p *podPanel) DrawFooter(_ any) {}
 
 func (p *podPanel) Clear() {
-	p.list.Clear()
-	p.Layout(nil)
-	p.DrawHeader(p.listCols)
+	p.tableCtrl.PreserveAndClear(func() {
+		p.list.Clear()
+		p.Layout(nil)
+		p.DrawHeader(p.listCols)
+	})
 }
 
 func (p *podPanel) GetRootView() tview.Primitive {
@@ -641,8 +651,10 @@ func (p *podPanel) getPodCells(pod model.PodModel) []string {
 // redrawWithFilter redraws the table with current filter applied
 func (p *podPanel) redrawWithFilter() {
 	if len(p.currentData) > 0 {
-		p.list.Clear()
-		p.DrawHeader(p.listCols)
+		p.tableCtrl.PreserveAndClear(func() {
+			p.list.Clear()
+			p.DrawHeader(p.listCols)
+		})
 		p.DrawBody(p.currentData)
 		if p.app != nil {
 			p.app.Refresh()

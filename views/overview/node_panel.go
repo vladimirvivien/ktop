@@ -101,8 +101,10 @@ func (p *nodePanel) GetVisibleColumns() []string {
 func (p *nodePanel) SetVisibleColumns(cols []string) {
 	p.listCols = cols
 	if p.list != nil {
-		p.list.Clear()
-		p.DrawHeader(cols)
+		p.tableCtrl.PreserveAndClear(func() {
+			p.list.Clear()
+			p.DrawHeader(cols)
+		})
 		if len(p.currentData) > 0 {
 			p.DrawBody(p.currentData)
 		}
@@ -153,12 +155,14 @@ func (p *nodePanel) Layout(_ any) {
 		p.list.SetBorders(false)
 		ui.StyleTable(p.list)
 		p.list.SetFocusFunc(func() {
-			p.list.SetSelectable(true, false)
-			p.list.SetSelectedStyle(ui.SelectedRowStyle())
-			p.list.Select(1, 0) // Select row 1 (first data row), column 0
+			if p.tableCtrl != nil {
+				p.tableCtrl.OnFocus()
+			}
 		})
 		p.list.SetBlurFunc(func() {
-			p.list.SetSelectable(false, false)
+			if p.tableCtrl != nil {
+				p.tableCtrl.OnBlur()
+			}
 		})
 
 		nodeColumnToKey := map[string]rune{
@@ -310,6 +314,7 @@ func (p *nodePanel) DrawBody(data any) {
 
 	// Store the data for re-sorting
 	p.currentData = nodes
+	p.tableCtrl.BeginRedraw()
 
 	// Sort nodes according to current sort state
 	sortCol, sortAsc := p.GetSortParams()
@@ -349,8 +354,10 @@ func (p *nodePanel) DrawBody(data any) {
 	p.updateTitle(len(filteredNodes))
 
 	rowIdx := 0
+	keys := make([]string, 0, len(filteredNodes))
 	for _, node := range filteredNodes {
 		rowIdx++ // offset for header-row
+		keys = append(keys, node.Name)
 
 		// Determine row color based on node status
 		// Unhealthy nodes get their status color for the entire row
@@ -606,14 +613,17 @@ func (p *nodePanel) DrawBody(data any) {
 			}
 		}
 	}
+	p.tableCtrl.EndRedraw(keys)
 }
 
 func (p *nodePanel) DrawFooter(_ any) {}
 
 func (p *nodePanel) Clear() {
-	p.list.Clear()
-	p.Layout(nil)
-	p.DrawHeader(p.listCols)
+	p.tableCtrl.PreserveAndClear(func() {
+		p.list.Clear()
+		p.Layout(nil)
+		p.DrawHeader(p.listCols)
+	})
 }
 
 func (p *nodePanel) GetRootView() tview.Primitive {
@@ -650,8 +660,10 @@ func (p *nodePanel) getNodeCells(node model.NodeModel) []string {
 // redrawWithFilter redraws the table with current filter applied
 func (p *nodePanel) redrawWithFilter() {
 	if len(p.currentData) > 0 {
-		p.list.Clear()
-		p.DrawHeader(p.listCols)
+		p.tableCtrl.PreserveAndClear(func() {
+			p.list.Clear()
+			p.DrawHeader(p.listCols)
+		})
 		p.DrawBody(p.currentData)
 		if p.app != nil {
 			p.app.Refresh()

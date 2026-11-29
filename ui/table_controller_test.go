@@ -253,3 +253,82 @@ func TestTableController_ExpandTriggerAndFilterGuard(t *testing.T) {
 		t.Fatalf("expected filter text 'x', got %q", tc.Filter().Text)
 	}
 }
+
+func TestTableSelection_IdentityPersistenceAndFallback(t *testing.T) {
+	populate := func(tbl *tview.Table, keys []string) {
+		tbl.Clear()
+		tbl.SetCell(0, 0, tview.NewTableCell("NAME").SetSelectable(false))
+		for i, k := range keys {
+			tbl.SetCell(i+1, 0, tview.NewTableCell(k))
+		}
+	}
+
+	tbl := tview.NewTable()
+	tbl.SetFixed(1, 0)
+	tc := NewTableController(tbl, TableControllerConfig{DefaultSortColumn: "NAME"})
+
+	// Focusing while empty, then receiving rows via EndRedraw, selects row 1.
+	tc.BeginRedraw()
+	populate(tbl, nil)
+	tc.EndRedraw(nil)
+	tc.OnFocus()
+
+	tc.BeginRedraw()
+	populate(tbl, []string{"alpha", "beta", "gamma"})
+	tc.EndRedraw([]string{"alpha", "beta", "gamma"})
+	if row, _ := tbl.GetSelection(); row != 1 {
+		t.Fatalf("expected initial focus on first arriving row 1, got %d", row)
+	}
+
+	// Move to row 2 ("beta"), blur, and reorder rows while unfocused.
+	tbl.Select(2, 0)
+	tc.OnBlur()
+	tc.PreserveAndClear(func() {
+		tbl.Clear()
+	})
+	tc.BeginRedraw()
+	populate(tbl, []string{"aardvark", "alpha", "beta", "gamma"})
+	tc.EndRedraw([]string{"aardvark", "alpha", "beta", "gamma"})
+
+	tc.OnFocus()
+	if row, _ := tbl.GetSelection(); row != 3 {
+		t.Fatalf("expected re-focus to restore 'beta' at shifted row 3, got row %d", row)
+	}
+
+	// Blur and delete "beta": re-focus must fall back to row 1.
+	tc.OnBlur()
+	tc.BeginRedraw()
+	populate(tbl, []string{"aardvark", "alpha", "gamma"})
+	tc.EndRedraw([]string{"aardvark", "alpha", "gamma"})
+
+	tc.OnFocus()
+	if row, _ := tbl.GetSelection(); row != 1 {
+		t.Fatalf("expected re-focus after deleted item to fall back to row 1, got %d", row)
+	}
+
+	// Empty keys fall back to clamped row index.
+	tbl2 := tview.NewTable()
+	tbl2.SetFixed(1, 0)
+	tc2 := NewTableController(tbl2, TableControllerConfig{})
+	tc2.BeginRedraw()
+	populate(tbl2, []string{"r1", "r2", "r3"})
+	tc2.EndRedraw([]string{"", "", ""})
+	tc2.OnFocus()
+	tbl2.Select(3, 0)
+	tc2.OnBlur()
+	tc2.BeginRedraw()
+	populate(tbl2, []string{"r1", "r2"})
+	tc2.EndRedraw([]string{"", ""})
+	tc2.OnFocus()
+	if row, _ := tbl2.GetSelection(); row != 2 {
+		t.Fatalf("expected empty-key row index clamped to 2, got %d", row)
+	}
+
+	// ResetSelection clears saved position so next focus returns to row 1.
+	tc2.ResetSelection()
+	tc2.OnBlur()
+	tc2.OnFocus()
+	if row, _ := tbl2.GetSelection(); row != 1 {
+		t.Fatalf("expected ResetSelection to restore row 1 on next focus, got %d", row)
+	}
+}
