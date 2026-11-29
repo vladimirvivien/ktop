@@ -20,6 +20,7 @@ var Icons = struct {
 	M                string
 	Plane            string
 	Controller       string
+	Disc             string
 	Clock            string
 	TrafficLight     string
 	// Status icons for visual indicators (using strings for multi-byte emojis)
@@ -52,6 +53,7 @@ var Icons = struct {
 	M:                "Ⓜ",
 	Plane:            "🛩",
 	Controller:       "🛂",
+	Disc:             "💿",
 	Clock:            "⏰",
 	TrafficLight:     "🚦",
 	// Status icons

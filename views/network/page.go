@@ -387,8 +387,8 @@ func (p *Page) Layout(_ any) {
 
 	p.root = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(p.summary.GetRootView(), 3, 0, false).
-		AddItem(p.services.GetRootView(), 0, 3, true).
-		AddItem(p.ingresses.GetRootView(), 0, 2, false)
+		AddItem(p.services.GetRootView(), 0, 1, true).
+		AddItem(p.ingresses.GetRootView(), 0, 1, false)
 }
 
 // Run subscribes to namespace filter changes and registers the network refresh handler.
@@ -523,8 +523,8 @@ func (p *Page) rebuildLayoutForExpand() {
 		}
 	default:
 		p.root.AddItem(p.summary.GetRootView(), 3, 0, false)
-		p.root.AddItem(p.services.GetRootView(), 0, 3, true)
-		p.root.AddItem(p.ingresses.GetRootView(), 0, 2, false)
+		p.root.AddItem(p.services.GetRootView(), 0, 1, true)
+		p.root.AddItem(p.ingresses.GetRootView(), 0, 1, false)
 	}
 
 	if p.app != nil {

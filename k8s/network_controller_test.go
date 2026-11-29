@@ -168,3 +168,71 @@ func TestController_GetNetworkSnapshot_DegradesWithoutPrometheus(t *testing.T) {
 		t.Fatalf("unexpected degraded network summary under none source: %+v", snapNone.Summary)
 	}
 }
+
+func TestController_NetworkSummaryMatchesOverviewRxTxParity(t *testing.T) {
+	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+	svc := &corev1.Service{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "web"},
+		Spec:       corev1.ServiceSpec{Type: corev1.ServiceTypeClusterIP, ClusterIP: "10.96.0.10"},
+	}
+	node1 := readyTestNode("node-1")
+	node2 := readyTestNode("node-2")
+
+	fakeClient := fake.NewSimpleClientset(ns, svc, node1, node2)
+	ctrl := NewWithClient(fakeClient, AllNamespaces, "ctx", nil).Controller()
+	src := &fakeNetworkMetricsSource{
+		fakeWorkloadsMetricsSource: fakeWorkloadsMetricsSource{sourceType: metrics.SourceTypePrometheus},
+		nodeMetric: map[string]*metrics.NodeMetrics{
+			"node-1": {NodeName: "node-1", NetworkRxRate: 1500, NetworkTxRate: 900},
+			"node-2": {NodeName: "node-2", NetworkRxRate: 2500, NetworkTxRate: 1100},
+		},
+	}
+	ctrl.SetMetricsSource(src)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := ctrl.StartInformers(ctx, time.Second, time.Second); err != nil {
+		t.Fatalf("StartInformers: %v", err)
+	}
+
+	summary, err := ctrl.BuildClusterSummary(ctx)
+	if err != nil {
+		t.Fatalf("BuildClusterSummary: %v", err)
+	}
+	if summary.NetworkRxRate != 4000 || summary.NetworkTxRate != 2000 {
+		t.Fatalf("unexpected overview cluster network rates: rx=%v tx=%v", summary.NetworkRxRate, summary.NetworkTxRate)
+	}
+
+	// Mutate underlying metrics source; Network snapshot within 4s reuses cached snapshot for exact parity.
+	src.nodeMetric["node-1"].NetworkRxRate = 99999
+	src.nodeMetric["node-1"].NetworkTxRate = 88888
+
+	snap, err := ctrl.GetNetworkSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("GetNetworkSnapshot: %v", err)
+	}
+	if !snap.Summary.HasMetrics {
+		t.Fatalf("expected HasMetrics=true in network summary: %+v", snap.Summary)
+	}
+	if snap.Summary.ClusterRxRateBps != summary.NetworkRxRate || snap.Summary.ClusterTxRateBps != summary.NetworkTxRate {
+		t.Fatalf("network RX/TX (%v/%v) diverged from overview (%v/%v)",
+			snap.Summary.ClusterRxRateBps, snap.Summary.ClusterTxRateBps, summary.NetworkRxRate, summary.NetworkTxRate)
+	}
+
+	// SetMetricsSource invalidates the cache so new source metrics take effect immediately.
+	ctrl.SetMetricsSource(&fakeNetworkMetricsSource{
+		fakeWorkloadsMetricsSource: fakeWorkloadsMetricsSource{sourceType: metrics.SourceTypePrometheus},
+		nodeMetric: map[string]*metrics.NodeMetrics{
+			"node-1": {NodeName: "node-1", NetworkRxRate: 10000, NetworkTxRate: 3000},
+			"node-2": {NodeName: "node-2", NetworkRxRate: 20000, NetworkTxRate: 7000},
+		},
+	})
+	snap2, err := ctrl.GetNetworkSnapshot(ctx)
+	if err != nil {
+		t.Fatalf("GetNetworkSnapshot after SetMetricsSource: %v", err)
+	}
+	if snap2.Summary.ClusterRxRateBps != 30000 || snap2.Summary.ClusterTxRateBps != 10000 {
+		t.Fatalf("expected cache invalidation on SetMetricsSource, got rx=%v tx=%v",
+			snap2.Summary.ClusterRxRateBps, snap2.Summary.ClusterTxRateBps)
+	}
+}

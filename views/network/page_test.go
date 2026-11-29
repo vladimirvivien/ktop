@@ -259,3 +259,56 @@ func TestNetworkPage_ExpandAndEscape(t *testing.T) {
 		t.Fatalf("expected Ingresses table restored, got:\n%s", ts.Text())
 	}
 }
+
+func TestNetworkPage_EqualTableHeights(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	app := application.New(nil, nil)
+	page := New(app, "Network")
+	app.RegisterPage(application.PageDescriptor{
+		ID:         "network",
+		Title:      "Network",
+		Key:        '4',
+		RootType:   application.PageNetwork,
+		Panel:      page,
+		ChildNames: []string{"services", "ingresses"},
+	})
+	if err := app.Setup(context.Background()); err != nil {
+		t.Fatalf("Setup failed: %v", err)
+	}
+	page.applySnapshot(sampleNetworkSnapshot(time.Now().UTC()))
+
+	ts, err := ui.NewTestScreen(160, 48)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	ts.Draw(page.GetRootView())
+	assertEqualHeights := func(stage string) {
+		t.Helper()
+		_, _, _, svcH := page.services.GetRootView().GetRect()
+		_, _, _, ingH := page.ingresses.GetRootView().GetRect()
+		if svcH <= 0 || ingH <= 0 {
+			t.Fatalf("%s: expected positive table heights, got services=%d ingresses=%d", stage, svcH, ingH)
+		}
+		diff := svcH - ingH
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 1 {
+			t.Fatalf("%s: expected equal Services/Ingresses table heights, got services=%d ingresses=%d", stage, svcH, ingH)
+		}
+	}
+	assertEqualHeights("initial")
+
+	page.toggleExpand("services")
+	ts.Draw(page.GetRootView())
+	if !page.HandleEscape() {
+		t.Fatal("expected HandleEscape to collapse Services expand")
+	}
+	ts.Draw(page.GetRootView())
+	assertEqualHeights("restored")
+}

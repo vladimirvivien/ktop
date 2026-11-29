@@ -13,6 +13,7 @@ import (
 	"github.com/vladimirvivien/ktop/metrics/ksm"
 	"github.com/vladimirvivien/ktop/metrics/sli"
 	"github.com/vladimirvivien/ktop/views/model"
+	coreV1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
@@ -80,6 +81,13 @@ type Controller struct {
 	eventsStarted    bool
 	storageStarted   bool
 	networkStarted   bool
+
+	nodeMetricsMu         sync.Mutex
+	nodeMetricsSrcGen     uint64
+	nodeMetricsCacheGen   uint64
+	nodeMetricsCacheAt    time.Time
+	nodeMetricsCacheNodes map[string]struct{}
+	nodeMetricsCache      map[string]*metrics.NodeMetrics
 }
 
 func newController(client *Client) *Controller {
@@ -174,8 +182,84 @@ func (c *Controller) SetNetworkRefreshFunc(fn RefreshNetworkFunc) *Controller {
 }
 
 func (c *Controller) SetMetricsSource(source metrics.MetricsSource) *Controller {
+	c.nodeMetricsMu.Lock()
 	c.metricsSource = source
+	c.nodeMetricsSrcGen++
+	c.nodeMetricsCache = nil
+	c.nodeMetricsCacheNodes = nil
+	c.nodeMetricsCacheAt = time.Time{}
+	c.nodeMetricsMu.Unlock()
 	return c
+}
+
+func (c *Controller) currentMetricsSource() metrics.MetricsSource {
+	c.nodeMetricsMu.Lock()
+	src := c.metricsSource
+	c.nodeMetricsMu.Unlock()
+	return src
+}
+
+func (c *Controller) getNodeMetricsSnapshot(ctx context.Context, nodes []*coreV1.Node, maxAge time.Duration) map[string]*metrics.NodeMetrics {
+	c.nodeMetricsMu.Lock()
+	src := c.metricsSource
+	srcGen := c.nodeMetricsSrcGen
+	if src == nil {
+		c.nodeMetricsMu.Unlock()
+		return nil
+	}
+	if maxAge > 0 && c.nodeMetricsCache != nil && c.nodeMetricsCacheGen == srcGen && time.Since(c.nodeMetricsCacheAt) < maxAge {
+		covered := true
+		for _, node := range nodes {
+			if node == nil {
+				continue
+			}
+			if _, ok := c.nodeMetricsCacheNodes[node.Name]; !ok {
+				covered = false
+				break
+			}
+		}
+		if covered {
+			out := make(map[string]*metrics.NodeMetrics, len(c.nodeMetricsCache))
+			for k, v := range c.nodeMetricsCache {
+				if v != nil {
+					nmCopy := *v
+					out[k] = &nmCopy
+				}
+			}
+			c.nodeMetricsMu.Unlock()
+			return out
+		}
+	}
+	c.nodeMetricsMu.Unlock()
+
+	queried := make(map[string]struct{}, len(nodes))
+	fetched := make(map[string]*metrics.NodeMetrics, len(nodes))
+	for _, node := range nodes {
+		if node == nil {
+			continue
+		}
+		queried[node.Name] = struct{}{}
+		nm, err := src.GetNodeMetrics(ctx, node.Name)
+		if err != nil || nm == nil {
+			continue
+		}
+		nmCopy := *nm
+		fetched[node.Name] = &nmCopy
+	}
+
+	c.nodeMetricsMu.Lock()
+	if c.nodeMetricsSrcGen == srcGen {
+		c.nodeMetricsCacheGen = srcGen
+		c.nodeMetricsCacheAt = time.Now()
+		c.nodeMetricsCacheNodes = queried
+		c.nodeMetricsCache = fetched
+	}
+	out := make(map[string]*metrics.NodeMetrics, len(fetched))
+	for k, v := range fetched {
+		out[k] = v
+	}
+	c.nodeMetricsMu.Unlock()
+	return out
 }
 
 // SetKSMCollector attaches an optional kube-state-metrics collector.

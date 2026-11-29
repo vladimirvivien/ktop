@@ -311,3 +311,64 @@ func TestStoragePage_ExpandCollapseAndPVSortKey(t *testing.T) {
 		t.Fatal("expected Tab to collapse expanded table before cycling focus")
 	}
 }
+
+func TestStoragePage_IconAndEqualTableHeights(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	app := application.New(nil, nil)
+	page := New(app, "Storage")
+	app.RegisterPage(application.PageDescriptor{
+		ID:         "storage",
+		Title:      "Storage",
+		Key:        '3',
+		RootType:   application.PageStorage,
+		Panel:      page,
+		ChildNames: []string{"pvcs", "pvs"},
+	})
+	if err := app.Setup(context.Background()); err != nil {
+		t.Fatalf("Setup failed: %v", err)
+	}
+	page.applySnapshot(sampleStorageSnapshot(time.Now().UTC()))
+
+	ts, err := ui.NewTestScreen(160, 48)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	ts.Draw(page.GetRootView())
+	text := ts.Text()
+	if !strings.Contains(text, ui.Icons.Disc) {
+		t.Fatalf("expected PersistentVolumes icon %q in Storage page, got:\n%s", ui.Icons.Disc, text)
+	}
+	if strings.Contains(text, ui.Icons.Controller) {
+		t.Fatalf("did not expect duplicate controller icon %q in Storage page, got:\n%s", ui.Icons.Controller, text)
+	}
+
+	assertEqualHeights := func(stage string) {
+		t.Helper()
+		_, _, _, pvcH := page.pvcs.GetRootView().GetRect()
+		_, _, _, pvH := page.pvs.GetRootView().GetRect()
+		if pvcH <= 0 || pvH <= 0 {
+			t.Fatalf("%s: expected positive table heights, got pvcs=%d pvs=%d", stage, pvcH, pvH)
+		}
+		diff := pvcH - pvH
+		if diff < 0 {
+			diff = -diff
+		}
+		if diff > 1 {
+			t.Fatalf("%s: expected equal PVCs/PVs table heights, got pvcs=%d pvs=%d", stage, pvcH, pvH)
+		}
+	}
+	assertEqualHeights("initial")
+
+	page.toggleExpand("pvcs")
+	ts.Draw(page.GetRootView())
+	if !page.HandleEscape() {
+		t.Fatal("expected HandleEscape to collapse PVCs expand")
+	}
+	ts.Draw(page.GetRootView())
+	assertEqualHeights("restored")
+}

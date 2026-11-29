@@ -348,7 +348,7 @@ func (p *Page) Layout(_ any) {
 
 	p.pvs = newStorageTable(p.app, storageTableConfig[model.PVModel]{
 		title:     "PersistentVolumes",
-		icon:      ui.Icons.Controller,
+		icon:      ui.Icons.Disc,
 		columns:   []string{"NAME", "STATUS", "CAPACITY", "ACCESS", "RECLAIM", "CLASS", "CLAIM", "AGE"},
 		expandCol: "NAME",
 		columnToKey: map[string]rune{
@@ -398,8 +398,8 @@ func (p *Page) Layout(_ any) {
 
 	p.root = tview.NewFlex().SetDirection(tview.FlexRow).
 		AddItem(p.summary.GetRootView(), 3, 0, false).
-		AddItem(p.pvcs.GetRootView(), 0, 3, true).
-		AddItem(p.pvs.GetRootView(), 0, 2, false)
+		AddItem(p.pvcs.GetRootView(), 0, 1, true).
+		AddItem(p.pvs.GetRootView(), 0, 1, false)
 }
 
 // Run subscribes to namespace filter changes and registers the storage refresh handler.
@@ -542,8 +542,8 @@ func (p *Page) rebuildLayoutForExpand() {
 		}
 	default:
 		p.root.AddItem(p.summary.GetRootView(), 3, 0, false)
-		p.root.AddItem(p.pvcs.GetRootView(), 0, 3, true)
-		p.root.AddItem(p.pvs.GetRootView(), 0, 2, false)
+		p.root.AddItem(p.pvcs.GetRootView(), 0, 1, true)
+		p.root.AddItem(p.pvs.GetRootView(), 0, 1, false)
 	}
 
 	if p.app != nil {

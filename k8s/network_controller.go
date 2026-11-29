@@ -45,6 +45,9 @@ func (c *Controller) setupNetworkHandler(ctx context.Context, handlerFunc Refres
 	}
 
 	refresh := func() {
+		if c.healthTracker != nil && c.healthTracker.IsDisconnected() {
+			return
+		}
 		snap, err := c.GetNetworkSnapshot(ctx)
 		if err != nil {
 			if ctx.Err() == nil {
@@ -171,18 +174,20 @@ func (c *Controller) GetNetworkSnapshot(ctx context.Context) (model.NetworkSnaps
 		hasNetIO      bool
 		nodeNetwork   []model.NodeNetworkModel
 	)
-	if c.metricsSource != nil {
-		sourceType = c.metricsSource.GetSourceInfo().Type
+	metricsSrc := c.currentMetricsSource()
+	if metricsSrc != nil {
+		sourceType = metricsSrc.GetSourceInfo().Type
 	}
-	if np, ok := c.metricsSource.(metrics.NetworkErrorsProvider); ok {
+	if np, ok := metricsSrc.(metrics.NetworkErrorsProvider); ok {
 		if _, pn, err := np.GetClusterNetworkErrorRates(ctx); err == nil {
 			perNodeErrors = pn
 			hasNetErrors = true
 		}
 	}
 
-	if sourceType == metrics.SourceTypePrometheus && c.metricsSource != nil && c.nodeInformer != nil {
+	if sourceType == metrics.SourceTypePrometheus && metricsSrc != nil && c.nodeInformer != nil {
 		if nodes, err := c.nodeInformer.Lister().List(labels.Everything()); err == nil {
+			nodeMetricsByNode := c.getNodeMetricsSnapshot(ctx, nodes, 4*time.Second)
 			seenNodes := make(map[string]bool, len(nodes))
 			for _, node := range nodes {
 				if node == nil {
@@ -190,7 +195,7 @@ func (c *Controller) GetNetworkSnapshot(ctx context.Context) (model.NetworkSnaps
 				}
 				seenNodes[node.Name] = true
 				nn := model.NodeNetworkModel{NodeName: node.Name}
-				if nm, mErr := c.metricsSource.GetNodeMetrics(ctx, node.Name); mErr == nil && nm != nil {
+				if nm := nodeMetricsByNode[node.Name]; nm != nil {
 					nn.RxRateBps = nm.NetworkRxRate
 					nn.TxRateBps = nm.NetworkTxRate
 					hasNetIO = true
@@ -203,7 +208,7 @@ func (c *Controller) GetNetworkSnapshot(ctx context.Context) (model.NetworkSnaps
 				}
 				nodeNetwork = append(nodeNetwork, nn)
 			}
-			if len(nodes) == 0 && c.metricsSource.IsHealthy() {
+			if len(nodes) == 0 && metricsSrc.IsHealthy() {
 				hasNetIO = true
 			}
 			for nodeName, er := range perNodeErrors {

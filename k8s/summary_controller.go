@@ -46,6 +46,7 @@ func (c *Controller) refreshSummary(ctx context.Context, handlerFunc RefreshSumm
 	if handlerFunc != nil {
 		handlerFunc(ctx, summary)
 	}
+	c.notifyNetworkChanged()
 	return nil
 }
 
@@ -56,8 +57,9 @@ func (c *Controller) BuildClusterSummary(ctx context.Context) (model.ClusterSumm
 	var summary model.ClusterSummary
 
 	// Set metrics source type for dynamic UI layout
-	if c.metricsSource != nil {
-		info := c.metricsSource.GetSourceInfo()
+	metricsSrc := c.currentMetricsSource()
+	if metricsSrc != nil {
+		info := metricsSrc.GetSourceInfo()
 		summary.MetricsSourceType = info.Type
 	}
 
@@ -80,7 +82,7 @@ func (c *Controller) BuildClusterSummary(ctx context.Context) (model.ClusterSumm
 	summary.AllocatableNodeCpuTotal = resource.NewQuantity(0, resource.DecimalSI)
 	summary.UsageNodeMemTotal = resource.NewQuantity(0, resource.DecimalSI)
 	summary.UsageNodeCpuTotal = resource.NewQuantity(0, resource.DecimalSI)
-	nodeMetricsByNode := make(map[string]*metrics.NodeMetrics, len(nodes))
+	nodeMetricsByNode := c.getNodeMetricsSnapshot(ctx, nodes, 0)
 	for _, node := range nodes {
 		if model.GetNodeReadyStatus(node) == string(coreV1.NodeReady) {
 			summary.NodesReady++
@@ -100,15 +102,10 @@ func (c *Controller) BuildClusterSummary(ctx context.Context) (model.ClusterSumm
 		summary.AllocatableNodeMemTotal.Add(*node.Status.Allocatable.Memory())
 		summary.AllocatableNodeCpuTotal.Add(*node.Status.Allocatable.Cpu())
 
-		if c.metricsSource == nil {
+		nodeMetrics := nodeMetricsByNode[node.Name]
+		if nodeMetrics == nil {
 			continue
 		}
-		nodeMetrics, err := c.metricsSource.GetNodeMetrics(ctx, node.Name)
-		if err != nil || nodeMetrics == nil {
-			// Metrics not available - skip adding to usage totals (graceful degradation)
-			continue
-		}
-		nodeMetricsByNode[node.Name] = nodeMetrics
 		if nodeMetrics.MemoryUsage != nil {
 			summary.UsageNodeMemTotal.Add(*nodeMetrics.MemoryUsage)
 			summary.HasUsageMem = true
@@ -256,7 +253,7 @@ func (c *Controller) BuildClusterSummary(ctx context.Context) (model.ClusterSumm
 	// === Prometheus-Enhanced Metrics Collection ===
 	// When using Prometheus source, aggregate additional cluster-wide metrics
 	// from the already-fetched nodeMetricsByNode map without re-querying.
-	if c.metricsSource != nil && summary.MetricsSourceType == metrics.SourceTypePrometheus {
+	if metricsSrc != nil && summary.MetricsSourceType == metrics.SourceTypePrometheus {
 		c.collectPrometheusEnhancedMetrics(&summary, nodes, nodeMetricsByNode)
 	}
 
@@ -277,7 +274,7 @@ func (c *Controller) BuildClusterSummary(ctx context.Context) (model.ClusterSumm
 		summary.KSMQuotasNearLimit = ksmSnap.QuotasNearLimit(85.0)
 	}
 
-	hasMetrics := c.metricsSource != nil && (len(nodeMetricsByNode) > 0 || (len(nodes) == 0 && c.metricsSource.IsHealthy()))
+	hasMetrics := metricsSrc != nil && (len(nodeMetricsByNode) > 0 || (len(nodes) == 0 && metricsSrc.IsHealthy()))
 	summary.PSIBeta = !c.client.PSIVersionOK()
 	summary.HealthScore = model.CalculateHealthScore(summary, hasMetrics)
 
