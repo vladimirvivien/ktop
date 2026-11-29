@@ -239,8 +239,11 @@ func (c WorkloadDetailContext) GetItems() []FooterItem {
 	switch c.FocusedPanel {
 	case "detail":
 		return []FooterItem{
-			{Key: "[Enter]", Action: "yaml"},
+			{Key: "[←/→]", Action: "col"},
+			{Key: "[↑/↓]", Action: "scroll"},
+			{Key: "[Enter/v]", Action: "yaml"},
 			{Key: "[Tab]", Action: "next"},
+			expandFooterItem(c.Expanded),
 			{Key: "[?]", Action: "help"},
 			{Key: "[ESC]", Action: "back"},
 			{Key: "[Ctrl+C]", Action: "quit"},
@@ -294,13 +297,24 @@ func (c PageContext) GetItems() []FooterItem {
 
 // NodeDetailContext provides footer items for Node Detail page
 type NodeDetailContext struct {
-	FocusedPanel string // "events", "pods"
+	FocusedPanel string // "detail", "pods"
 	Expanded     bool
 }
 
 // GetItems returns footer items based on focused panel
 func (c NodeDetailContext) GetItems() []FooterItem {
 	switch c.FocusedPanel {
+	case "detail":
+		return []FooterItem{
+			{Key: "[←/→]", Action: "col"},
+			{Key: "[↑/↓]", Action: "scroll"},
+			{Key: "[Enter/v]", Action: "yaml"},
+			{Key: "[Tab]", Action: "next"},
+			expandFooterItem(c.Expanded),
+			{Key: "[?]", Action: "help"},
+			{Key: "[ESC]", Action: "back"},
+			{Key: "[Ctrl+C]", Action: "quit"},
+		}
 	case "pods":
 		return []FooterItem{
 			{Key: "[↑/↓]", Action: "navigate"},
@@ -327,18 +341,30 @@ func (c NodeDetailContext) GetItems() []FooterItem {
 
 // PodDetailContext provides footer items for the Pod Inspector modal.
 type PodDetailContext struct {
-	FocusedPanel string // "events", "containers", "volumes"
+	FocusedPanel string // "detail", "containers"
 	Expanded     bool
 }
 
 // GetItems returns footer items based on focused panel
 func (c PodDetailContext) GetItems() []FooterItem {
 	switch c.FocusedPanel {
+	case "detail":
+		return []FooterItem{
+			{Key: "[←/→]", Action: "col"},
+			{Key: "[↑/↓]", Action: "scroll"},
+			{Key: "[Enter/v]", Action: "yaml"},
+			{Key: "[Tab]", Action: "next"},
+			expandFooterItem(c.Expanded),
+			{Key: "[?]", Action: "help"},
+			{Key: "[ESC]", Action: "close"},
+			{Key: "[Ctrl+C]", Action: "quit"},
+		}
 	case "containers":
 		return []FooterItem{
 			{Key: "[↑/↓]", Action: "navigate"},
 			{Key: "[Enter]", Action: "logs"},
 			{Key: "[v]", Action: "yaml"},
+			{Key: "[Tab]", Action: "next"},
 			{Key: "[y]", Action: "copy"},
 			expandFooterItem(c.Expanded),
 			{Key: "[?]", Action: "help"},
@@ -349,6 +375,7 @@ func (c PodDetailContext) GetItems() []FooterItem {
 		return []FooterItem{
 			{Key: "[↑/↓]", Action: "scroll"},
 			{Key: "[v]", Action: "yaml"},
+			{Key: "[Tab]", Action: "next"},
 			{Key: "[?]", Action: "help"},
 			{Key: "[ESC]", Action: "close"},
 			{Key: "[Ctrl+C]", Action: "quit"},
@@ -373,6 +400,7 @@ func (c ContainerDetailContext) GetItems() []FooterItem {
 			{Key: "[w]", Action: "wrap"},
 			{Key: "[m]", Action: "more"},
 			{Key: "[/]", Action: "filter"},
+			{Key: "[Tab]", Action: "next"},
 			expandFooterItem(c.Expanded),
 			{Key: "[g/G]", Action: "top/btm"},
 			{Key: "[?]", Action: "help"},
@@ -380,9 +408,11 @@ func (c ContainerDetailContext) GetItems() []FooterItem {
 		}
 	default: // detail panel
 		return []FooterItem{
+			{Key: "[←/→]", Action: "col"},
 			{Key: "[↑/↓]", Action: "scroll"},
+			{Key: "[Enter/v/s]", Action: "spec"},
 			{Key: "[Tab]", Action: "next"},
-			{Key: "[s]", Action: "spec"},
+			expandFooterItem(c.Expanded),
 			{Key: "[?]", Action: "help"},
 			{Key: "[ESC]", Action: "back"},
 			{Key: "[Ctrl+C]", Action: "quit"},

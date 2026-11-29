@@ -310,6 +310,9 @@ func (p *Page) ensureDetailPanel() {
 			Content: yamlText,
 			OnClose: func() {
 				p.app.DismissModalPage(modalID)
+				if p.detailPanel != nil {
+					p.detailPanel.RestoreFocus()
+				}
 			},
 			OnYank: func(_ string) {
 				p.app.ShowToast(fmt.Sprintf("Copied %s %s/%s YAML to clipboard", detail.Kind, detail.Namespace, detail.Name), ui.ToastSuccess, 2_000_000_000)

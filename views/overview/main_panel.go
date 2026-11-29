@@ -493,7 +493,7 @@ func (p *MainPanel) ensureNodeDetailPanel() {
 			OnClose: func() {
 				p.app.DismissModalPage(nodeYAMLModalID)
 				if p.nodeDetailPanel != nil {
-					p.nodeDetailPanel.InitFocus()
+					p.nodeDetailPanel.RestoreFocus()
 				}
 			},
 			OnYank: func(_ string) {
@@ -636,9 +636,9 @@ func (p *MainPanel) returnToPodModal() {
 	p.viewState.SetPodModal(p.activeModalPodNS, p.activeModalPodName)
 	p.podInspectorPages.SwitchToPage("pod")
 	p.podDetailPanel.SetFocused(true)
-	p.podDetailPanel.InitFocus()
+	p.podDetailPanel.RestoreFocus()
 	p.app.SetFooterContext(ui.PodDetailContext{
-		FocusedPanel: "containers",
+		FocusedPanel: p.podDetailPanel.GetFocusedPanelName(),
 		Expanded:     p.podDetailPanel.IsExpanded(),
 	})
 }
@@ -653,7 +653,7 @@ func (p *MainPanel) showInspectorYAML(title, yamlText, returnPage string) {
 			if returnPage == "logs" && p.containerDetailPanel != nil {
 				p.podInspectorPages.SwitchToPage("logs")
 				p.containerDetailPanel.SetFocused(true)
-				p.containerDetailPanel.InitFocus()
+				p.containerDetailPanel.RestoreFocus()
 				return
 			}
 			p.returnToPodModal()

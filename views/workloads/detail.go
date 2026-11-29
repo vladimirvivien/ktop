@@ -39,10 +39,10 @@ type DetailPanel struct {
 	eventsPanel         *tview.Flex
 	bottomRow           *tview.Flex
 
-	leftDetailTable     *tview.Table
-	middleDetailTable   *tview.Table
-	labelsTextView      *tview.TextView
-	annotationsTextView *tview.TextView
+	leftDetailTable   *tview.Table
+	middleDetailTable *tview.Table
+	metadataTextView  *tview.TextView
+	detailCols        *ui.DetailColumns
 
 	podsTable     *tview.Table
 	podsTableCtrl *ui.TableController
@@ -126,20 +126,21 @@ func (p *DetailPanel) Layout(_ any) {
 	p.workloadDetailPanel.SetTitleAlign(tview.AlignLeft)
 	ui.SetFlexFocused(p.workloadDetailPanel, false)
 
+	detailInputCapture := func(event *tcell.EventKey) *tcell.EventKey {
+		if p.detailCols != nil {
+			if rem := p.detailCols.HandleInput(event); rem == nil {
+				return nil
+			}
+		}
+		return p.handleNavKey(event)
+	}
+
 	p.leftDetailTable = tview.NewTable()
 	p.leftDetailTable.SetBorder(false)
 	p.leftDetailTable.SetBorders(false)
 	p.leftDetailTable.SetSelectable(false, false)
 	ui.StyleTable(p.leftDetailTable)
-	p.leftDetailTable.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
-		if event.Key() == tcell.KeyEnter {
-			if p.data != nil && p.onViewYAML != nil {
-				p.onViewYAML(p.data)
-			}
-			return nil
-		}
-		return p.handleNavKey(event)
-	})
+	p.leftDetailTable.SetInputCapture(detailInputCapture)
 
 	p.middleDetailTable = tview.NewTable()
 	p.middleDetailTable.SetBorder(false)
@@ -147,24 +148,37 @@ func (p *DetailPanel) Layout(_ any) {
 	p.middleDetailTable.SetSelectable(false, false)
 	ui.StyleTable(p.middleDetailTable)
 
-	p.labelsTextView = tview.NewTextView()
-	p.labelsTextView.SetDynamicColors(true)
-	p.labelsTextView.SetScrollable(true)
-	p.labelsTextView.SetBorder(false)
-
-	p.annotationsTextView = tview.NewTextView()
-	p.annotationsTextView.SetDynamicColors(true)
-	p.annotationsTextView.SetScrollable(true)
-	p.annotationsTextView.SetBorder(false)
-
-	rightCol := tview.NewFlex().SetDirection(tview.FlexRow).
-		AddItem(p.labelsTextView, 0, 1, false).
-		AddItem(p.annotationsTextView, 0, 1, false)
+	p.metadataTextView = tview.NewTextView()
+	p.metadataTextView.SetDynamicColors(true)
+	p.metadataTextView.SetScrollable(true)
+	p.metadataTextView.SetBorder(false)
 
 	p.workloadDetailPanel.
-		AddItem(p.leftDetailTable, 0, 2, true).
-		AddItem(p.middleDetailTable, 0, 2, false).
-		AddItem(rightCol, 0, 1, false)
+		AddItem(p.leftDetailTable, 0, 4, false).
+		AddItem(p.middleDetailTable, 0, 3, false).
+		AddItem(p.metadataTextView, 0, 3, false)
+
+	p.detailCols = ui.NewDetailColumns(
+		p.workloadDetailPanel,
+		"Deployment Detail",
+		[]ui.DetailColumn{
+			{Title: "Spec & Rollout", Primitive: p.leftDetailTable},
+			{Title: "Conditions & Status", Primitive: p.middleDetailTable},
+			{Title: "Labels & Annotations", Primitive: p.metadataTextView},
+		},
+		func() {
+			if p.data != nil && p.onViewYAML != nil {
+				p.onViewYAML(p.data)
+			}
+		},
+		func() {
+			p.toggleExpand("detail")
+		},
+		func() {
+			p.drawMetadataSection()
+		},
+	)
+	p.workloadDetailPanel.SetInputCapture(detailInputCapture)
 
 	// Owned Pods panel
 	p.podsPanel = tview.NewFlex().SetDirection(tview.FlexRow)
@@ -271,7 +285,7 @@ func (p *DetailPanel) Layout(_ any) {
 	p.eventsPanel.AddItem(p.eventsTable, 0, 1, true)
 
 	p.bottomRow = tview.NewFlex().SetDirection(tview.FlexColumn).
-		AddItem(p.podsPanel, 0, 1, false).
+		AddItem(p.podsPanel, 0, 1, true).
 		AddItem(p.eventsPanel, 0, 1, false)
 
 	p.root = tview.NewFlex().SetDirection(tview.FlexRow)
@@ -279,17 +293,23 @@ func (p *DetailPanel) Layout(_ any) {
 	p.root.SetTitleAlign(tview.AlignCenter)
 
 	p.root.AddItem(p.infoHeaderPanel, 3, 0, false)
-	p.root.AddItem(p.workloadDetailPanel, 13, 0, true)
-	p.root.AddItem(p.bottomRow, 0, 1, false)
+	p.root.AddItem(p.workloadDetailPanel, 13, 0, false)
+	p.root.AddItem(p.bottomRow, 0, 1, true)
 
-	p.focusableItems = []tview.Primitive{p.leftDetailTable, p.podsTable, p.eventsTable}
+	p.focusableItems = []tview.Primitive{p.workloadDetailPanel, p.podsTable, p.eventsTable}
 	p.focusablePanels = []*tview.Flex{p.workloadDetailPanel, p.podsPanel, p.eventsPanel}
 	p.panelNames = []string{"detail", "pods", "events"}
-	p.focusedChildIdx = 0
+	p.focusedChildIdx = 1
 
 	p.root.SetInputCapture(func(event *tcell.EventKey) *tcell.EventKey {
 		if p.podsTableCtrl != nil && p.podsTableCtrl.IsFilterEditing() {
 			return event
+		}
+		if event.Key() == tcell.KeyRune && (event.Rune() == 'v' || event.Rune() == 'V') {
+			if p.data != nil && p.onViewYAML != nil {
+				p.onViewYAML(p.data)
+				return nil
+			}
 		}
 		return p.handleNavKey(event)
 	})
@@ -345,6 +365,12 @@ func (p *DetailPanel) DrawBody(data any) {
 	newKey := fmt.Sprintf("%s/%s/%s", detail.Kind, detail.Namespace, detail.Name)
 	if newKey != p.currentWorkloadKey {
 		p.currentWorkloadKey = newKey
+		if p.expandedSection != "" {
+			p.CollapseExpanded()
+		}
+		if p.detailCols != nil {
+			p.detailCols.Reset()
+		}
 		if p.podsTableCtrl != nil {
 			p.podsTableCtrl.ResetSelection()
 		}
@@ -357,7 +383,11 @@ func (p *DetailPanel) DrawBody(data any) {
 	p.checkAndRebuildLayout()
 
 	p.root.SetTitle(fmt.Sprintf(" %s %s > [::b]%s[::] ", kindIcon(detail.Kind), detail.Kind.PluralTitle(), detail.Name))
-	p.workloadDetailPanel.SetTitle(fmt.Sprintf(" %s Detail ", detail.Kind))
+	if p.detailCols != nil {
+		p.detailCols.SetBaseTitle(fmt.Sprintf("%s Detail", detail.Kind))
+	} else {
+		p.workloadDetailPanel.SetTitle(fmt.Sprintf(" %s Detail ", detail.Kind))
+	}
 
 	p.drawInfoHeader()
 	p.drawMetadataSection()
@@ -365,10 +395,10 @@ func (p *DetailPanel) DrawBody(data any) {
 	p.drawEventsTable()
 }
 
-// InitFocus activates focus on the <Kind> Detail panel when first opened.
+// InitFocus activates focus on the Owned Pods table when first opened.
 func (p *DetailPanel) InitFocus() {
 	p.CollapseExpanded()
-	p.focusedChildIdx = 0
+	p.focusedChildIdx = 1
 	p.RestoreFocus()
 }
 
@@ -428,7 +458,14 @@ func (p *DetailPanel) rebuildLayoutForExpand() {
 	if p.root == nil {
 		return
 	}
+	if p.detailCols != nil {
+		p.detailCols.SetExpanded(p.expandedSection == "detail")
+	}
 	switch p.expandedSection {
+	case "detail":
+		p.root.Clear()
+		p.root.AddItem(p.workloadDetailPanel, 0, 1, true)
+		p.focusedChildIdx = 0
 	case "pods":
 		p.root.Clear()
 		p.root.AddItem(p.podsPanel, 0, 1, true)
@@ -486,6 +523,10 @@ func (p *DetailPanel) HasEscapableState() bool {
 
 // HandleEscape implements ui.EscapablePanel.
 func (p *DetailPanel) HandleEscape() bool {
+	if p.expandedSection == "detail" {
+		p.CollapseExpanded()
+		return true
+	}
 	if p.podsTableCtrl != nil && p.podsTableCtrl.HandleEscape() {
 		return true
 	}
@@ -514,6 +555,12 @@ func (p *DetailPanel) cycleFocus(reverse bool) {
 func (p *DetailPanel) updateFocusVisuals() {
 	for i, panel := range p.focusablePanels {
 		ui.SetFlexFocused(panel, i == p.focusedChildIdx)
+	}
+	if p.detailCols != nil {
+		p.detailCols.SetFocused(p.focusedChildIdx == 0)
+	}
+	if p.data != nil {
+		p.drawMetadataSection()
 	}
 	if p.focusedChildIdx == 1 {
 		p.podsTableCtrl.OnFocus()
@@ -666,20 +713,29 @@ func (p *DetailPanel) drawInfoHeader() {
 }
 
 func (p *DetailPanel) drawMetadataSection() {
+	if p.detailCols != nil {
+		p.detailCols.PreserveScroll(p.renderMetadataSection)
+		return
+	}
+	p.renderMetadataSection()
+}
+
+func (p *DetailPanel) renderMetadataSection() {
 	p.leftDetailTable.Clear()
 	p.middleDetailTable.Clear()
 	ui.StyleTable(p.leftDetailTable)
 	ui.StyleTable(p.middleDetailTable)
-	p.labelsTextView.Clear()
-	p.annotationsTextView.Clear()
+	p.metadataTextView.Clear()
 
 	if p.data == nil {
 		return
 	}
 
+	expanded := p.expandedSection == "detail"
+	p.metadataTextView.SetWrap(expanded)
+
 	pal := ui.ActivePalette()
 	mono := ui.IsMonochrome()
-	sectionColor := pal.Accent
 	mutedColor := pal.StatusMuted
 	okColor := pal.StatusOK
 	warnColor := pal.StatusWarning
@@ -688,24 +744,33 @@ func (p *DetailPanel) drawMetadataSection() {
 	sectionOpen := "[::b]"
 	keyOpen, closeTag := "", ""
 	if mono {
-		sectionColor = tcell.ColorDefault
 		mutedColor = tcell.ColorDefault
 		okColor = tcell.ColorDefault
 		warnColor = tcell.ColorDefault
 		errColor = tcell.ColorDefault
 		valColor = tcell.ColorDefault
-		p.labelsTextView.SetBackgroundColor(tcell.ColorDefault)
-		p.labelsTextView.SetTextColor(tcell.ColorDefault)
-		p.annotationsTextView.SetBackgroundColor(tcell.ColorDefault)
-		p.annotationsTextView.SetTextColor(tcell.ColorDefault)
+		p.metadataTextView.SetBackgroundColor(tcell.ColorDefault)
+		p.metadataTextView.SetTextColor(tcell.ColorDefault)
 	} else {
 		sectionOpen = "[" + ui.TagFg(pal.Accent) + "::b]"
 		keyOpen = "[" + ui.TagFg(pal.DataPrimary) + "]"
 		closeTag = "[-]"
-		p.labelsTextView.SetBackgroundColor(pal.CanvasBg)
-		p.labelsTextView.SetTextColor(pal.DataSecondary)
-		p.annotationsTextView.SetBackgroundColor(pal.CanvasBg)
-		p.annotationsTextView.SetTextColor(pal.DataSecondary)
+		p.metadataTextView.SetBackgroundColor(pal.CanvasBg)
+		p.metadataTextView.SetTextColor(pal.DataSecondary)
+	}
+
+	sectionHeader := func(colIdx int, title string) string {
+		if p.detailCols != nil {
+			return p.detailCols.SectionHeader(colIdx, title)
+		}
+		return sectionOpen + title + "[::-]"
+	}
+
+	trunc := func(s string, maxLen int) string {
+		if expanded {
+			return s
+		}
+		return ui.Truncate(s, maxLen)
 	}
 
 	addRow := func(tbl *tview.Table, row int, label, value string, color tcell.Color) {
@@ -719,7 +784,7 @@ func (p *DetailPanel) drawMetadataSection() {
 
 	// Column 1: Spec, Rollout & Resource Totals
 	row := 0
-	p.leftDetailTable.SetCell(row, 0, ui.NewDataCell("[::b]Spec & Rollout[::-]").SetTextColor(sectionColor).SetSelectable(false))
+	p.leftDetailTable.SetCell(row, 0, ui.NewDataCell(sectionHeader(0, "Spec & Rollout")).SetSelectable(false))
 	row++
 	addRow(p.leftDetailTable, row, "Namespace", p.data.Namespace, valColor)
 	row++
@@ -729,7 +794,7 @@ func (p *DetailPanel) drawMetadataSection() {
 		strategy = p.data.Strategy
 	}
 	if strategy != "" {
-		addRow(p.leftDetailTable, row, "Strategy", ui.Truncate(strategy, 42), valColor)
+		addRow(p.leftDetailTable, row, "Strategy", trunc(strategy, 42), valColor)
 		row++
 	} else if p.data.Owner != "" {
 		addRow(p.leftDetailTable, row, "Owner", p.data.Owner, valColor)
@@ -743,7 +808,7 @@ func (p *DetailPanel) drawMetadataSection() {
 		} else if p.data.Revision != "" {
 			revText = "#" + p.data.Revision
 		}
-		addRow(p.leftDetailTable, row, "Revision", ui.Truncate(revText, 42), valColor)
+		addRow(p.leftDetailTable, row, "Revision", trunc(revText, 42), valColor)
 		row++
 	}
 	if p.data.ServiceName != "" {
@@ -755,7 +820,7 @@ func (p *DetailPanel) drawMetadataSection() {
 		row++
 	}
 	if len(p.data.VolumeClaims) > 0 {
-		addRow(p.leftDetailTable, row, "Volumes", ui.Truncate(strings.Join(p.data.VolumeClaims, ", "), 42), valColor)
+		addRow(p.leftDetailTable, row, "Volumes", trunc(strings.Join(p.data.VolumeClaims, ", "), 42), valColor)
 		row++
 	}
 	if p.data.Parallelism != nil || p.data.BackoffLimit != nil {
@@ -774,7 +839,7 @@ func (p *DetailPanel) drawMetadataSection() {
 		row++
 	}
 	if len(p.data.Images) > 0 {
-		addRow(p.leftDetailTable, row, "Images", ui.Truncate(strings.Join(p.data.Images, ", "), 42), valColor)
+		addRow(p.leftDetailTable, row, "Images", trunc(strings.Join(p.data.Images, ", "), 42), valColor)
 		row++
 	}
 
@@ -786,11 +851,11 @@ func (p *DetailPanel) drawMetadataSection() {
 	row++
 
 	if len(p.data.Selector) > 0 {
-		addRow(p.leftDetailTable, row, "Selector", ui.Truncate(formatSortedPairs(p.data.Selector), 42), valColor)
+		addRow(p.leftDetailTable, row, "Selector", trunc(formatSortedPairs(p.data.Selector), 42), valColor)
 		row++
 	}
 	if len(p.data.NodeSelector) > 0 {
-		addRow(p.leftDetailTable, row, "NodeSel", ui.Truncate(formatSortedPairs(p.data.NodeSelector), 42), valColor)
+		addRow(p.leftDetailTable, row, "NodeSel", trunc(formatSortedPairs(p.data.NodeSelector), 42), valColor)
 		row++
 	}
 	if p.data.ServiceAccount != "" {
@@ -800,7 +865,7 @@ func (p *DetailPanel) drawMetadataSection() {
 
 	// Column 2: Rollout State & Conditions
 	row = 0
-	p.middleDetailTable.SetCell(row, 0, ui.NewDataCell("[::b]Conditions & Status[::-]").SetTextColor(sectionColor).SetSelectable(false))
+	p.middleDetailTable.SetCell(row, 0, ui.NewDataCell(sectionHeader(1, "Conditions & Status")).SetSelectable(false))
 	row++
 	if p.data.Generation > 0 {
 		genColor := valColor
@@ -829,7 +894,7 @@ func (p *DetailPanel) drawMetadataSection() {
 			hpaText += " (LIMITED)"
 			hpaColor = warnColor
 		}
-		addRow(p.middleDetailTable, row, "HPA", ui.Truncate(hpaText, 38), hpaColor)
+		addRow(p.middleDetailTable, row, "HPA", trunc(hpaText, 38), hpaColor)
 		row++
 	}
 	for _, pdb := range p.data.PDBs {
@@ -838,7 +903,7 @@ func (p *DetailPanel) drawMetadataSection() {
 		if pdb.DisruptionsAllowed == 0 {
 			pdbColor = warnColor
 		}
-		addRow(p.middleDetailTable, row, "PDB", ui.Truncate(pdbText, 38), pdbColor)
+		addRow(p.middleDetailTable, row, "PDB", trunc(pdbText, 38), pdbColor)
 		row++
 	}
 
@@ -865,19 +930,22 @@ func (p *DetailPanel) drawMetadataSection() {
 			if cond.Reason != "" {
 				detailVal = fmt.Sprintf("%s (%s)", statusText, cond.Reason)
 			}
-			p.middleDetailTable.SetCell(row, 1, ui.NewDataCell(ui.Truncate(detailVal, 36)).SetTextColor(condColor).SetAttributes(attrs).SetSelectable(false))
+			p.middleDetailTable.SetCell(row, 1, ui.NewDataCell(trunc(detailVal, 36)).SetTextColor(condColor).SetAttributes(attrs).SetSelectable(false))
 			row++
-			if !cond.Healthy && cond.Message != "" {
+			if (expanded || !cond.Healthy) && cond.Message != "" {
 				p.middleDetailTable.SetCell(row, 0, ui.NewDataCell("").SetSelectable(false))
-				p.middleDetailTable.SetCell(row, 1, ui.NewDataCell(ui.Truncate(cond.Message, 40)).SetTextColor(mutedColor).SetSelectable(false))
+				p.middleDetailTable.SetCell(row, 1, ui.NewDataCell(trunc(cond.Message, 40)).SetTextColor(mutedColor).SetSelectable(false))
 				row++
 			}
 		}
 	}
 
 	// Column 3: Labels & Annotations
-	p.labelsTextView.SetText(formatKeyValueSection(sectionOpen+"Labels[::-]", p.data.Labels, keyOpen, closeTag))
-	p.annotationsTextView.SetText(formatKeyValueSection(sectionOpen+"Annotations[::-]", p.data.Annotations, keyOpen, closeTag))
+	var meta strings.Builder
+	meta.WriteString(formatKeyValueSection(sectionHeader(2, "Labels"), p.data.Labels, keyOpen, closeTag, expanded))
+	meta.WriteString("\n\n")
+	meta.WriteString(formatKeyValueSection(sectionOpen+"Annotations[::-]", p.data.Annotations, keyOpen, closeTag, expanded))
+	p.metadataTextView.SetText(meta.String())
 }
 
 func formatResourceTriple(used, req, lim *resource.Quantity, isCPU bool) string {
@@ -912,7 +980,7 @@ func formatSortedPairs(m map[string]string) string {
 	return strings.Join(pairs, ",")
 }
 
-func formatKeyValueSection(heading string, m map[string]string, keyOpen, closeTag string) string {
+func formatKeyValueSection(heading string, m map[string]string, keyOpen, closeTag string, expanded bool) string {
 	var b strings.Builder
 	b.WriteString(heading + "\n")
 	if len(m) == 0 {
@@ -920,7 +988,13 @@ func formatKeyValueSection(heading string, m map[string]string, keyOpen, closeTa
 		return b.String()
 	}
 	for _, k := range slices.Sorted(maps.Keys(m)) {
-		b.WriteString(fmt.Sprintf("%s%s:%s %s\n", keyOpen, ui.TruncateKey(k), closeTag, ui.Truncate(m[k], 28)))
+		keyStr := k
+		valStr := m[k]
+		if !expanded {
+			keyStr = ui.TruncateKey(k)
+			valStr = ui.Truncate(valStr, 28)
+		}
+		b.WriteString(fmt.Sprintf("%s%s:%s %s\n", keyOpen, keyStr, closeTag, valStr))
 	}
 	return b.String()
 }
@@ -1172,7 +1246,7 @@ func (p *DetailPanel) checkAndRebuildLayout() {
 func (p *DetailPanel) applyLayout(height int) {
 	p.root.Clear()
 	p.root.AddItem(p.infoHeaderPanel, 3, 0, false)
-	p.root.AddItem(p.workloadDetailPanel, p.detailSectionHeight(height), 0, true)
-	p.root.AddItem(p.bottomRow, 0, 1, false)
+	p.root.AddItem(p.workloadDetailPanel, p.detailSectionHeight(height), 0, p.focusedChildIdx == 0)
+	p.root.AddItem(p.bottomRow, 0, 1, p.focusedChildIdx != 0)
 	p.lastHeightCategory = ui.GetHeightCategory(height)
 }

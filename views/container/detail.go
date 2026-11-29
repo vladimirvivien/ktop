@@ -50,6 +50,7 @@ type DetailPanel struct {
 	leftDetailTable      *tview.Table
 	centerDetailTable    *tview.Table
 	rightDetailTable     *tview.Table
+	detailCols           *ui.DetailColumns
 
 	// UI components - Log section
 	logsView *tview.TextView
@@ -60,8 +61,8 @@ type DetailPanel struct {
 	wrapText         bool
 	tailLines        int64
 	lineCount        int
-	totalLinesLoaded int64 // Cumulative lines requested for "load more"
-	logsExpanded     bool  // true when logs panel is expanded to full height
+	totalLinesLoaded int64  // Cumulative lines requested for "load more"
+	expandedSection  string // "", "detail", or "logs"
 
 	// Filter state
 	filterMode  bool
@@ -185,8 +186,12 @@ func (p *DetailPanel) ShowContainer(namespace, podName, containerName string) {
 	p.allLogs = nil          // Clear stored logs
 	p.filterMode = false     // Exit filter mode
 	p.filterQuery = ""
-	wasExpanded := p.logsExpanded
-	p.logsExpanded = false
+	wasExpanded := p.expandedSection != ""
+	p.expandedSection = ""
+	if p.detailCols != nil {
+		p.detailCols.SetExpanded(false)
+		p.detailCols.Reset()
+	}
 	p.cpuUsage = ""
 	p.memUsage = ""
 
@@ -236,7 +241,7 @@ func (p *DetailPanel) buildLayout() {
 	p.containerDetailPanel = tview.NewFlex().SetDirection(tview.FlexColumn)
 	p.containerDetailPanel.SetBorder(true)
 	p.containerDetailPanel.SetTitle(" Container Detail ")
-	p.containerDetailPanel.SetTitleAlign(tview.AlignCenter)
+	p.containerDetailPanel.SetTitleAlign(tview.AlignLeft)
 	ui.SetFlexFocused(p.containerDetailPanel, false)
 
 	// Left column: Container Info table
@@ -263,6 +268,19 @@ func (p *DetailPanel) buildLayout() {
 	p.containerDetailPanel.AddItem(p.leftDetailTable, 0, 1, false)
 	p.containerDetailPanel.AddItem(p.centerDetailTable, 0, 1, false)
 	p.containerDetailPanel.AddItem(p.rightDetailTable, 0, 1, false)
+
+	p.detailCols = ui.NewDetailColumns(
+		p.containerDetailPanel,
+		"Container Detail",
+		[]ui.DetailColumn{
+			{Title: "Container Info", Primitive: p.leftDetailTable},
+			{Title: "State Details", Primitive: p.centerDetailTable},
+			{Title: "Probes & Resources", Primitive: p.rightDetailTable},
+		},
+		func() { p.showSpec() },
+		func() { p.toggleDetailExpand() },
+		func() { p.drawContainerDetail() },
+	)
 
 	// === Logs View (remaining space) ===
 	p.logsView = tview.NewTextView()
@@ -460,6 +478,14 @@ func (p *DetailPanel) drawInfoHeader() {
 }
 
 func (p *DetailPanel) drawContainerDetail() {
+	if p.detailCols != nil {
+		p.detailCols.PreserveScroll(p.renderContainerDetail)
+		return
+	}
+	p.renderContainerDetail()
+}
+
+func (p *DetailPanel) renderContainerDetail() {
 	p.leftDetailTable.Clear()
 	p.centerDetailTable.Clear()
 	p.rightDetailTable.Clear()
@@ -467,15 +493,26 @@ func (p *DetailPanel) drawContainerDetail() {
 	ui.StyleTable(p.centerDetailTable)
 	ui.StyleTable(p.rightDetailTable)
 
+	expanded := p.expandedSection == "detail"
+	sectionHeader := func(colIdx int, title string) string {
+		if p.detailCols != nil {
+			return p.detailCols.SectionHeader(colIdx, title)
+		}
+		if ui.IsMonochrome() {
+			return "[::b]" + title + "[::-]"
+		}
+		return fmt.Sprintf("[%s::b]%s[::-]", ui.TagFg(ui.ActivePalette().Accent), title)
+	}
+
 	// === LEFT COLUMN: Container Info ===
 	row := 0
-	p.addDetailHeader(p.leftDetailTable, row, "Container Info")
+	p.leftDetailTable.SetCell(row, 0, ui.NewDataCell(sectionHeader(0, "Container Info")).SetSelectable(false))
 	row++
 
 	if p.containerSpec != nil {
 		// Image
 		image := p.containerSpec.Image
-		if len(image) > 35 {
+		if !expanded && len(image) > 35 {
 			image = image[:32] + "..."
 		}
 		ui.AddDetailRow(p.leftDetailTable, row, "Image", image)
@@ -497,7 +534,7 @@ func (p *DetailPanel) drawContainerDetail() {
 		cmd := "(default)"
 		if len(p.containerSpec.Command) > 0 {
 			cmd = strings.Join(p.containerSpec.Command, " ")
-			if len(cmd) > 30 {
+			if !expanded && len(cmd) > 30 {
 				cmd = cmd[:27] + "..."
 			}
 		}
@@ -508,7 +545,7 @@ func (p *DetailPanel) drawContainerDetail() {
 		args := "(none)"
 		if len(p.containerSpec.Args) > 0 {
 			args = strings.Join(p.containerSpec.Args, " ")
-			if len(args) > 30 {
+			if !expanded && len(args) > 30 {
 				args = args[:27] + "..."
 			}
 		}
@@ -526,7 +563,7 @@ func (p *DetailPanel) drawContainerDetail() {
 				ports = append(ports, portStr)
 			}
 			portsStr := strings.Join(ports, ", ")
-			if len(portsStr) > 30 {
+			if !expanded && len(portsStr) > 30 {
 				portsStr = portsStr[:27] + "..."
 			}
 			ui.AddDetailRow(p.leftDetailTable, row, "Ports", portsStr)
@@ -535,17 +572,34 @@ func (p *DetailPanel) drawContainerDetail() {
 		}
 		row++
 
-		// EnvVars (count only per user request)
 		ui.AddDetailRow(p.leftDetailTable, row, "EnvVars", fmt.Sprintf("%d", len(p.containerSpec.Env)))
 		row++
-
-		// VolMounts (count only)
 		ui.AddDetailRow(p.leftDetailTable, row, "VolMounts", fmt.Sprintf("%d", len(p.containerSpec.VolumeMounts)))
+		row++
+
+		if expanded {
+			for _, env := range p.containerSpec.Env {
+				val := env.Value
+				if val == "" && env.ValueFrom != nil {
+					val = "<valueFrom>"
+				}
+				ui.AddDetailRow(p.leftDetailTable, row, "Env:"+env.Name, val)
+				row++
+			}
+			for _, vm := range p.containerSpec.VolumeMounts {
+				mode := "rw"
+				if vm.ReadOnly {
+					mode = "ro"
+				}
+				ui.AddDetailRow(p.leftDetailTable, row, "Mount", fmt.Sprintf("%s <- %s (%s)", vm.MountPath, vm.Name, mode))
+				row++
+			}
+		}
 	}
 
 	// === CENTER COLUMN: State Details ===
 	row = 0
-	p.addDetailHeader(p.centerDetailTable, row, "State Details")
+	p.centerDetailTable.SetCell(row, 0, ui.NewDataCell(sectionHeader(1, "State Details")).SetSelectable(false))
 	row++
 
 	pal := ui.ActivePalette()
@@ -581,7 +635,6 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRowColor(p.centerDetailTable, row, "State", state, stateColor)
 		row++
 
-		// Started At
 		startedAt := "n/a"
 		if p.containerStatus.State.Running != nil && !p.containerStatus.State.Running.StartedAt.IsZero() {
 			startedAt = p.containerStatus.State.Running.StartedAt.Format("2006-01-02 15:04")
@@ -589,7 +642,6 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRow(p.centerDetailTable, row, "Started", startedAt)
 		row++
 
-		// Ready
 		var readyStr string
 		var readyColor tcell.Color
 		if p.containerStatus.Ready {
@@ -606,7 +658,6 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRowColor(p.centerDetailTable, row, "Ready", readyStr, readyColor)
 		row++
 
-		// Restarts
 		restartColor := okColor
 		if p.containerStatus.RestartCount > 5 {
 			restartColor = errColor
@@ -616,7 +667,6 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRowColor(p.centerDetailTable, row, "Restarts", fmt.Sprintf("%d", p.containerStatus.RestartCount), restartColor)
 		row++
 
-		// ExitCode (if terminated)
 		exitCode := "n/a"
 		if p.containerStatus.State.Terminated != nil {
 			exitCode = fmt.Sprintf("%d", p.containerStatus.State.Terminated.ExitCode)
@@ -626,58 +676,69 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRow(p.centerDetailTable, row, "ExitCode", exitCode)
 		row++
 
-		// Reason
 		reason := "n/a"
 		if p.containerStatus.State.Waiting != nil && p.containerStatus.State.Waiting.Reason != "" {
 			reason = p.containerStatus.State.Waiting.Reason
 		} else if p.containerStatus.State.Terminated != nil && p.containerStatus.State.Terminated.Reason != "" {
 			reason = p.containerStatus.State.Terminated.Reason
 		}
-		if len(reason) > 25 {
+		if !expanded && len(reason) > 25 {
 			reason = reason[:22] + "..."
 		}
 		ui.AddDetailRow(p.centerDetailTable, row, "Reason", reason)
 		row++
 
-		// Message
 		message := "n/a"
 		if p.containerStatus.State.Waiting != nil && p.containerStatus.State.Waiting.Message != "" {
 			message = p.containerStatus.State.Waiting.Message
 		} else if p.containerStatus.State.Terminated != nil && p.containerStatus.State.Terminated.Message != "" {
 			message = p.containerStatus.State.Terminated.Message
 		}
-		if len(message) > 25 {
+		if !expanded && len(message) > 25 {
 			message = message[:22] + "..."
 		}
 		ui.AddDetailRow(p.centerDetailTable, row, "Message", message)
+		row++
+
+		if expanded {
+			if p.containerStatus.ContainerID != "" {
+				ui.AddDetailRow(p.centerDetailTable, row, "ContainerID", p.containerStatus.ContainerID)
+				row++
+			}
+			if p.containerStatus.ImageID != "" {
+				ui.AddDetailRow(p.centerDetailTable, row, "ImageID", p.containerStatus.ImageID)
+				row++
+			}
+			if term := p.containerStatus.LastTerminationState.Terminated; term != nil {
+				if term.Reason != "" {
+					ui.AddDetailRow(p.centerDetailTable, row, "LastReason", term.Reason)
+					row++
+				}
+				if !term.FinishedAt.IsZero() {
+					ui.AddDetailRow(p.centerDetailTable, row, "LastFinish", term.FinishedAt.Format("2006-01-02 15:04"))
+					row++
+				}
+			}
+		}
 	}
 
 	// === RIGHT COLUMN: Probes & Resources ===
 	row = 0
-	p.addDetailHeader(p.rightDetailTable, row, "Probes")
+	p.rightDetailTable.SetCell(row, 0, ui.NewDataCell(sectionHeader(2, "Probes")).SetSelectable(false))
 	row++
 
 	if p.containerSpec != nil {
-		// Liveness Probe
-		ui.AddDetailRow(p.rightDetailTable, row, "Liveness", p.formatProbe(p.containerSpec.LivenessProbe))
+		ui.AddDetailRow(p.rightDetailTable, row, "Liveness", p.formatProbe(p.containerSpec.LivenessProbe, expanded))
+		row++
+		ui.AddDetailRow(p.rightDetailTable, row, "Readiness", p.formatProbe(p.containerSpec.ReadinessProbe, expanded))
+		row++
+		ui.AddDetailRow(p.rightDetailTable, row, "Startup", p.formatProbe(p.containerSpec.StartupProbe, expanded))
 		row++
 
-		// Readiness Probe
-		ui.AddDetailRow(p.rightDetailTable, row, "Readiness", p.formatProbe(p.containerSpec.ReadinessProbe))
 		row++
-
-		// Startup Probe
-		ui.AddDetailRow(p.rightDetailTable, row, "Startup", p.formatProbe(p.containerSpec.StartupProbe))
-		row++
-
-		// Blank row
-		row++
-
-		// Resources header
 		p.addDetailHeader(p.rightDetailTable, row, "Resources")
 		row++
 
-		// CPU Usage (actual)
 		cpuUse := p.cpuUsage
 		cpuUseColor := okColor
 		if cpuUse == "" {
@@ -687,7 +748,6 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRowColor(p.rightDetailTable, row, "CPU Use", cpuUse, cpuUseColor)
 		row++
 
-		// Mem Usage (actual)
 		memUse := p.memUsage
 		memUseColor := okColor
 		if memUse == "" {
@@ -697,7 +757,6 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRowColor(p.rightDetailTable, row, "Mem Use", memUse, memUseColor)
 		row++
 
-		// CPU Request
 		cpuReq := "n/a"
 		if p.containerSpec.Resources.Requests.Cpu() != nil && !p.containerSpec.Resources.Requests.Cpu().IsZero() {
 			cpuReq = fmt.Sprintf("%dm", p.containerSpec.Resources.Requests.Cpu().MilliValue())
@@ -705,7 +764,6 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRow(p.rightDetailTable, row, "CPU Req", cpuReq)
 		row++
 
-		// CPU Limit
 		cpuLim := "n/a"
 		if p.containerSpec.Resources.Limits.Cpu() != nil && !p.containerSpec.Resources.Limits.Cpu().IsZero() {
 			cpuLim = fmt.Sprintf("%dm", p.containerSpec.Resources.Limits.Cpu().MilliValue())
@@ -713,7 +771,6 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRow(p.rightDetailTable, row, "CPU Lim", cpuLim)
 		row++
 
-		// Memory Request
 		memReq := "n/a"
 		if p.containerSpec.Resources.Requests.Memory() != nil && !p.containerSpec.Resources.Requests.Memory().IsZero() {
 			memReq = ui.FormatBytes(p.containerSpec.Resources.Requests.Memory().Value())
@@ -721,39 +778,61 @@ func (p *DetailPanel) drawContainerDetail() {
 		ui.AddDetailRow(p.rightDetailTable, row, "Mem Req", memReq)
 		row++
 
-		// Memory Limit
 		memLim := "n/a"
 		if p.containerSpec.Resources.Limits.Memory() != nil && !p.containerSpec.Resources.Limits.Memory().IsZero() {
 			memLim = ui.FormatBytes(p.containerSpec.Resources.Limits.Memory().Value())
 		}
 		ui.AddDetailRow(p.rightDetailTable, row, "Mem Lim", memLim)
+		row++
+
+		if expanded && p.containerSpec.SecurityContext != nil {
+			sc := p.containerSpec.SecurityContext
+			row++
+			p.addDetailHeader(p.rightDetailTable, row, "Security")
+			row++
+			if sc.RunAsUser != nil {
+				ui.AddDetailRow(p.rightDetailTable, row, "RunAsUser", fmt.Sprintf("%d", *sc.RunAsUser))
+				row++
+			}
+			if sc.Privileged != nil {
+				ui.AddDetailRow(p.rightDetailTable, row, "Privileged", fmt.Sprintf("%t", *sc.Privileged))
+				row++
+			}
+			if sc.ReadOnlyRootFilesystem != nil {
+				ui.AddDetailRow(p.rightDetailTable, row, "ReadOnlyFS", fmt.Sprintf("%t", *sc.ReadOnlyRootFilesystem))
+				row++
+			}
+		}
 	}
 }
 
-func (p *DetailPanel) formatProbe(probe *corev1.Probe) string {
+func (p *DetailPanel) formatProbe(probe *corev1.Probe, expanded bool) string {
 	if probe == nil {
 		return "None"
 	}
 
-	if probe.HTTPGet != nil {
-		port := probe.HTTPGet.Port.String()
-		return fmt.Sprintf("HTTP:%s%s", port, probe.HTTPGet.Path)
-	}
-	if probe.TCPSocket != nil {
-		return fmt.Sprintf("TCP:%s", probe.TCPSocket.Port.String())
-	}
-	if probe.Exec != nil {
+	var base string
+	switch {
+	case probe.HTTPGet != nil:
+		base = fmt.Sprintf("HTTP:%s%s", probe.HTTPGet.Port.String(), probe.HTTPGet.Path)
+	case probe.TCPSocket != nil:
+		base = fmt.Sprintf("TCP:%s", probe.TCPSocket.Port.String())
+	case probe.Exec != nil:
 		cmd := strings.Join(probe.Exec.Command, " ")
-		if len(cmd) > 20 {
+		if !expanded && len(cmd) > 20 {
 			cmd = cmd[:17] + "..."
 		}
-		return fmt.Sprintf("Exec:%s", cmd)
-	}
-	if probe.GRPC != nil {
-		return fmt.Sprintf("GRPC:%d", probe.GRPC.Port)
+		base = fmt.Sprintf("Exec:%s", cmd)
+	case probe.GRPC != nil:
+		base = fmt.Sprintf("GRPC:%d", probe.GRPC.Port)
+	default:
+		base = "Configured"
 	}
 
-	return "Configured"
+	if expanded {
+		return fmt.Sprintf("%s (delay=%ds period=%ds timeout=%ds)", base, probe.InitialDelaySeconds, probe.PeriodSeconds, probe.TimeoutSeconds)
+	}
+	return base
 }
 
 func (p *DetailPanel) addDetailHeader(table *tview.Table, row int, title string) {
@@ -789,7 +868,7 @@ func formatLogsTitle(count int, following, expanded bool) string {
 // updateLogsTitle updates the logs panel title with line count and streaming status
 // Use this only when called from the main goroutine (e.g., toggleFollow)
 func (p *DetailPanel) updateLogsTitle() {
-	p.logsView.SetTitle(formatLogsTitle(p.lineCount, p.following, p.logsExpanded))
+	p.logsView.SetTitle(formatLogsTitle(p.lineCount, p.following, p.expandedSection == "logs"))
 }
 
 // updateLogsTitleWithCount updates the logs panel title with the given line count
@@ -797,7 +876,7 @@ func (p *DetailPanel) updateLogsTitle() {
 func (p *DetailPanel) updateLogsTitleWithCount(count int) {
 	p.streamMu.Lock()
 	following := p.following
-	expanded := p.logsExpanded
+	expanded := p.expandedSection == "logs"
 	p.streamMu.Unlock()
 
 	p.logsView.SetTitle(formatLogsTitle(count, following, expanded))
@@ -813,7 +892,7 @@ func (p *DetailPanel) handlePanelInput(event *tcell.EventKey) *tcell.EventKey {
 			p.exitFilterMode()
 			return nil
 		}
-		if p.logsExpanded {
+		if p.expandedSection != "" {
 			p.CollapseExpanded()
 			return nil
 		}
@@ -828,26 +907,28 @@ func (p *DetailPanel) handlePanelInput(event *tcell.EventKey) *tcell.EventKey {
 		return event
 	}
 
-	switch event.Key() {
-	case tcell.KeyTab, tcell.KeyBacktab:
-		if p.logsExpanded {
+	if event.Key() == tcell.KeyTab || event.Key() == tcell.KeyBacktab {
+		if p.expandedSection != "" {
 			p.CollapseExpanded()
 		}
-		p.cycleFocus()
+		p.cycleFocus(event.Key() == tcell.KeyBacktab)
 		return nil
-	case tcell.KeyEnter:
-		if p.focusedChildIdx == 0 {
+	}
+
+	if p.focusedChildIdx == 0 {
+		if p.detailCols != nil {
+			if rem := p.detailCols.HandleInput(event); rem == nil {
+				return nil
+			}
+		}
+		if event.Key() == tcell.KeyRune && (event.Rune() == 's' || event.Rune() == 'S') {
 			p.showSpec()
 			return nil
 		}
-	case tcell.KeyRune:
-		if p.focusedChildIdx == 0 {
-			if event.Rune() == 's' || event.Rune() == 'S' {
-				p.showSpec()
-				return nil
-			}
-			return event
-		}
+		return event
+	}
+
+	if event.Key() == tcell.KeyRune {
 		switch event.Rune() {
 		case 's', 'S':
 			p.toggleFollow()
@@ -918,23 +999,44 @@ func (p *DetailPanel) toggleWrap() {
 	// No need to queue redraw - SetWrap triggers redraw automatically
 }
 
-// toggleLogsExpand toggles between expanded (full height) and normal logs view
-func (p *DetailPanel) toggleLogsExpand() {
-	p.logsExpanded = !p.logsExpanded
+func (p *DetailPanel) toggleDetailExpand() {
+	if p.expandedSection == "detail" {
+		p.expandedSection = ""
+	} else {
+		p.expandedSection = "detail"
+	}
 	p.rebuildLayoutForExpand()
 	p.updateLogsTitle()
 	p.notifyFooterContextChange()
 }
 
-// rebuildLayoutForExpand rebuilds layout based on logsExpanded state
+// toggleLogsExpand toggles between expanded (full height) and normal logs view
+func (p *DetailPanel) toggleLogsExpand() {
+	if p.expandedSection == "logs" {
+		p.expandedSection = ""
+	} else {
+		p.expandedSection = "logs"
+	}
+	p.rebuildLayoutForExpand()
+	p.updateLogsTitle()
+	p.notifyFooterContextChange()
+}
+
+// rebuildLayoutForExpand rebuilds layout based on expandedSection state
 func (p *DetailPanel) rebuildLayoutForExpand() {
+	if p.detailCols != nil {
+		p.detailCols.SetExpanded(p.expandedSection == "detail")
+	}
 	p.content.Clear()
 
-	if p.logsExpanded {
-		// Expanded mode: only show logs panel
+	switch p.expandedSection {
+	case "detail":
+		p.content.AddItem(p.containerDetailPanel, 0, 1, true)
+		p.focusedChildIdx = 0
+	case "logs":
 		p.content.AddItem(p.logsView, 0, 1, true)
-	} else {
-		// Normal mode: show all panels with dynamic heights
+		p.focusedChildIdx = 1
+	default:
 		_, _, _, height := p.root.GetRect()
 		if height <= 0 {
 			height = 50 // Default during initial layout
@@ -943,10 +1045,11 @@ func (p *DetailPanel) rebuildLayoutForExpand() {
 		if heights.infoHeader > 0 {
 			p.content.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
 		}
-		p.content.AddItem(p.containerDetailPanel, heights.containerDetail, 0, false)
-		p.content.AddItem(p.logsView, 0, 1, true)
+		p.content.AddItem(p.containerDetailPanel, heights.containerDetail, 0, p.focusedChildIdx == 0)
+		p.content.AddItem(p.logsView, 0, 1, p.focusedChildIdx != 0)
 	}
 
+	p.drawContainerDetail()
 	p.updateFocusVisuals()
 }
 
@@ -1300,21 +1403,13 @@ func (p *DetailPanel) queueRedraw() {
 }
 
 // cycleFocus cycles focus between Container Detail and Logs panels
-func (p *DetailPanel) cycleFocus() {
+func (p *DetailPanel) cycleFocus(reverse bool) {
 	if len(p.focusableItems) == 0 {
 		return
 	}
 
-	p.focusedChildIdx = ui.CycleFocus(p.focusedChildIdx, len(p.focusableItems), false)
-	p.updateFocusVisuals()
-
-	// Set application focus to the new item
-	if p.setAppFocus != nil {
-		p.setAppFocus(p.focusableItems[p.focusedChildIdx])
-	}
-
-	// Notify footer context change
-	p.notifyFooterContextChange()
+	p.focusedChildIdx = ui.CycleFocus(p.focusedChildIdx, len(p.focusableItems), reverse)
+	p.RestoreFocus()
 }
 
 // GetFocusedPanelName returns the name of the currently focused panel
@@ -1338,18 +1433,13 @@ func (p *DetailPanel) notifyFooterContextChange() {
 
 // updateFocusVisuals updates border colors to indicate focused panel
 func (p *DetailPanel) updateFocusVisuals() {
-	if p.containerDetailPanel != nil {
+	if p.detailCols != nil {
+		p.detailCols.SetFocused(p.focusedChildIdx == 0)
+	} else if p.containerDetailPanel != nil {
 		ui.SetFlexFocused(p.containerDetailPanel, p.focusedChildIdx == 0)
-		if p.focusedChildIdx == 0 {
-			if ui.IsMonochrome() {
-				p.containerDetailPanel.SetTitle(" Container Detail [::b][s][::-]:spec ")
-			} else {
-				pal := ui.ActivePalette()
-				p.containerDetailPanel.SetTitle(fmt.Sprintf(" Container Detail [%s][s][%s]:spec[-] ", ui.TagFg(pal.DataPrimary), ui.TagFg(pal.TitleFocused)))
-			}
-		} else {
-			p.containerDetailPanel.SetTitle(" Container Detail ")
-		}
+	}
+	if p.containerSpec != nil || p.containerStatus != nil {
+		p.drawContainerDetail()
 	}
 
 	if p.logsView != nil {
@@ -1385,11 +1475,17 @@ func (p *DetailPanel) SetTailLines(lines int64) {
 	p.tailLines = lines
 }
 
-// InitFocus focuses the active child panel (default: Logs view).
+// InitFocus focuses the primary Logs pane when the container view opens.
 func (p *DetailPanel) InitFocus() {
-	if p.focusedChildIdx < 0 || p.focusedChildIdx >= len(p.focusableItems) {
-		p.focusedChildIdx = len(p.focusableItems) - 1
+	if p.expandedSection != "" {
+		p.CollapseExpanded()
 	}
+	p.focusedChildIdx = 1 // Default focus on logs
+	p.RestoreFocus()
+}
+
+// RestoreFocus re-applies focus to whichever child panel was last active.
+func (p *DetailPanel) RestoreFocus() {
 	p.updateFocusVisuals()
 	if p.setAppFocus != nil && p.focusedChildIdx >= 0 && p.focusedChildIdx < len(p.focusableItems) {
 		p.setAppFocus(p.focusableItems[p.focusedChildIdx])
@@ -1450,17 +1546,17 @@ func (p *DetailPanel) IsFilterEditing() bool {
 	return p.filterMode
 }
 
-// IsExpanded reports whether logs are currently expanded to full modal height.
+// IsExpanded reports whether a child subpanel is currently expanded to full modal height.
 func (p *DetailPanel) IsExpanded() bool {
-	return p.logsExpanded
+	return p.expandedSection != ""
 }
 
-// CollapseExpanded restores the normal container detail layout if logs are expanded.
+// CollapseExpanded restores the normal container detail layout if a child subpanel is expanded.
 func (p *DetailPanel) CollapseExpanded() {
-	if !p.logsExpanded {
+	if p.expandedSection == "" {
 		return
 	}
-	p.logsExpanded = false
+	p.expandedSection = ""
 	p.rebuildLayoutForExpand()
 	p.updateLogsTitle()
 	p.notifyFooterContextChange()
@@ -1468,7 +1564,7 @@ func (p *DetailPanel) CollapseExpanded() {
 
 // HasEscapableState implements ui.EscapablePanel
 func (p *DetailPanel) HasEscapableState() bool {
-	return p.filterMode || p.logsExpanded
+	return p.filterMode || p.expandedSection != ""
 }
 
 // HandleEscape implements ui.EscapablePanel
@@ -1478,7 +1574,7 @@ func (p *DetailPanel) HandleEscape() bool {
 		p.exitFilterMode()
 		return true // Handled - don't navigate back
 	}
-	if p.logsExpanded {
+	if p.expandedSection != "" {
 		p.CollapseExpanded()
 		return true
 	}
@@ -1514,8 +1610,8 @@ func (p *DetailPanel) calculatePanelHeights(panelHeight int) containerDetailHeig
 
 // checkAndRebuildLayout checks if terminal size category changed and rebuilds layout if needed
 func (p *DetailPanel) checkAndRebuildLayout() {
-	// Skip dynamic rebuild when logs are expanded - user controls this manually
-	if p.logsExpanded {
+	// Skip dynamic rebuild while any pane is expanded manually.
+	if p.expandedSection != "" {
 		return
 	}
 
@@ -1540,8 +1636,8 @@ func (p *DetailPanel) checkAndRebuildLayout() {
 	if heights.infoHeader > 0 {
 		p.content.AddItem(p.infoHeaderPanel, heights.infoHeader, 0, false)
 	}
-	p.content.AddItem(p.containerDetailPanel, heights.containerDetail, 0, false)
-	p.content.AddItem(p.logsView, 0, 1, true)
+	p.content.AddItem(p.containerDetailPanel, heights.containerDetail, 0, p.focusedChildIdx == 0)
+	p.content.AddItem(p.logsView, 0, 1, p.focusedChildIdx != 0)
 
 	p.lastHeightCategory = currentCategory
 	p.lastInfoHeaderHeight = heights.infoHeader

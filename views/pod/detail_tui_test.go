@@ -237,3 +237,118 @@ func TestPodDetailPanel_ExpandCollapseContainers(t *testing.T) {
 		t.Fatalf("expected Pod Detail section restored after collapse, got:\n%s", ts.Text())
 	}
 }
+
+func TestPodDetailPanel_UniformDetailColumnsAndExpand(t *testing.T) {
+	ts, err := ui.NewTestScreen(160, 44)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	panel := NewDetailPanel()
+	panel.SetAppFocus(ts.Focus)
+
+	yamlTriggered := false
+	backCalled := false
+	panel.SetOnShowYAML(func(pod *corev1.Pod) {
+		if pod != nil && pod.Name == "api-1" {
+			yamlTriggered = true
+		}
+	})
+	panel.SetOnBack(func() { backCalled = true })
+
+	longOwner := "web-frontend-rs-987654321"
+	longLabel := "api-backend-primary-worker-pool-v2"
+	panel.DrawBody(&model.PodDetailData{
+		PodModel: &model.PodModel{Namespace: "default", Name: "api-1", Status: "Running", Node: "worker-1", IP: "10.244.0.9"},
+		Pod: &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Namespace: "default",
+				Name:      "api-1",
+				Labels: map[string]string{
+					"role": longLabel,
+				},
+				OwnerReferences: []metav1.OwnerReference{
+					{Kind: "ReplicaSet", Name: longOwner},
+				},
+			},
+			Spec: corev1.PodSpec{
+				ServiceAccountName: "default",
+				NodeName:           "worker-1",
+				Containers:         []corev1.Container{{Name: "app", Image: "nginx:1.27"}},
+			},
+			Status: corev1.PodStatus{
+				Phase:             corev1.PodRunning,
+				HostIP:            "192.168.1.10",
+				ContainerStatuses: []corev1.ContainerStatus{{Name: "app", Ready: true, State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}}},
+			},
+		},
+	})
+
+	root := panel.GetRootView()
+	ts.Draw(root)
+	panel.InitFocus()
+	ts.Draw(root)
+
+	if got := panel.GetFocusedPanelName(); got != "containers" {
+		t.Fatalf("expected InitFocus to land on %q, got %q", "containers", got)
+	}
+
+	// Tab cycles to Pod Detail.
+	ts.SendKey(root, tcell.KeyTab, 0, tcell.ModNone)
+	if got := panel.GetFocusedPanelName(); got != "detail" {
+		t.Fatalf("expected Tab to switch focus to %q, got %q", "detail", got)
+	}
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "▸ Pod Info") {
+		t.Fatalf("expected active column marker on Pod Info, got:\n%s", ts.Text())
+	}
+
+	// Right / Left arrow switches sub-columns.
+	ts.SendKey(root, tcell.KeyRight, 0, tcell.ModNone)
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "▸ Conditions") || !strings.Contains(ts.Text(), "2/3 Conditions") {
+		t.Fatalf("expected active column 2/3 Conditions after Right arrow, got:\n%s", ts.Text())
+	}
+	ts.SendKey(root, tcell.KeyLeft, 0, tcell.ModNone)
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "▸ Pod Info") {
+		t.Fatalf("expected active column restored to Pod Info after Left arrow, got:\n%s", ts.Text())
+	}
+
+	// 'x' expands Pod Detail hiding Containers and showing untruncated fields.
+	ts.SendRune(root, 'x')
+	if !panel.IsExpanded() {
+		t.Fatal("expected Pod Detail expanded after 'x'")
+	}
+	ts.Draw(root)
+	expandedText := ts.Text()
+	for _, want := range []string{
+		"[expanded]",
+		"ReplicaSet/" + longOwner,
+		longLabel,
+	} {
+		if !strings.Contains(expandedText, want) {
+			t.Fatalf("expected %q in expanded Pod Detail, got:\n%s", want, expandedText)
+		}
+	}
+	if strings.Contains(expandedText, "Containers (1)") {
+		t.Fatalf("expected Containers table hidden while Pod Detail expanded, got:\n%s", expandedText)
+	}
+
+	// Esc collapses expand without calling onBack.
+	if !panel.HandleEscape() || panel.IsExpanded() || backCalled {
+		t.Fatal("expected HandleEscape to collapse Pod Detail expand without closing modal")
+	}
+
+	// Enter and 'v' trigger Pod YAML.
+	ts.SendKey(root, tcell.KeyEnter, 0, tcell.ModNone)
+	if !yamlTriggered {
+		t.Fatal("expected Enter on focused Pod Detail to trigger Pod YAML")
+	}
+	yamlTriggered = false
+	ts.SendRune(root, 'v')
+	if !yamlTriggered {
+		t.Fatal("expected 'v' on focused Pod Detail to trigger Pod YAML")
+	}
+}

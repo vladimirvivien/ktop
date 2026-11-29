@@ -308,3 +308,176 @@ func TestNodeDetailPanel_PSISparklines(t *testing.T) {
 		t.Fatalf("expected 'PSI: ⚠ N/A' in unsupported kernel detail view Info box, got:\n%s", unsupportedText)
 	}
 }
+
+func TestNodeDetailPanel_UniformDetailColumnsAndExpand(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ui.ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	ts, err := ui.NewTestScreen(160, 44)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	panel := NewDetailPanel()
+	panel.SetAppFocus(ts.Focus)
+
+	yamlTriggered := false
+	backTriggered := false
+	panel.SetOnShowYAML(func(node *corev1.Node) {
+		if node != nil && node.Name == "worker-node-1" {
+			yamlTriggered = true
+		}
+	})
+	panel.SetOnBack(func() { backTriggered = true })
+
+	longOS := "Ubuntu 24.04.1 LTS Noble Build 999999"
+	longLabel := "production-west-us-cluster-node-01"
+	detailData := &model.NodeDetailData{
+		NodeModel: &model.NodeModel{
+			Name:                    "worker-node-1",
+			Status:                  "Ready",
+			OSImage:                 longOS,
+			OSKernel:                "6.12.0-amd64",
+			Architecture:            "amd64",
+			KubeletVersion:          "v1.35.0",
+			ContainerRuntimeVersion: "containerd://2.2.0",
+			TaintCount:              1,
+		},
+		Node: &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "worker-node-1",
+				Labels: map[string]string{
+					"tier": longLabel,
+				},
+			},
+			Spec: corev1.NodeSpec{
+				ProviderID: "aws:///us-east-1a/i-0123456789abcdef0",
+				Taints: []corev1.Taint{
+					{Key: "dedicated", Value: "gpu", Effect: corev1.TaintEffectNoSchedule},
+				},
+			},
+			Status: corev1.NodeStatus{
+				NodeInfo: corev1.NodeSystemInfo{
+					MachineID:  "machine-id-1234567890abcdef",
+					SystemUUID: "sys-uuid-expanded-999",
+					BootID:     "boot-id-expanded-111",
+				},
+				Addresses: []corev1.NodeAddress{
+					{Type: corev1.NodeInternalIP, Address: "10.0.0.11"},
+				},
+				Conditions: []corev1.NodeCondition{
+					{Type: corev1.NodeReady, Status: corev1.ConditionTrue},
+				},
+			},
+		},
+		PodsOnNode: []*model.PodModel{
+			{Namespace: "default", Name: "web-1", Status: "Running", ReadyContainers: 1, TotalContainers: 1},
+		},
+	}
+
+	root := panel.GetRootView()
+	panel.DrawBody(detailData)
+	ts.Draw(root)
+	panel.InitFocus()
+	ts.Draw(root)
+
+	if got := panel.GetFocusedPanelName(); got != "pods" {
+		t.Fatalf("expected InitFocus to land on %q, got %q", "pods", got)
+	}
+
+	// Tab switches focus to System Detail.
+	ts.SendKey(root, tcell.KeyTab, 0, tcell.ModNone)
+	if got := panel.GetFocusedPanelName(); got != "detail" {
+		t.Fatalf("expected Tab to switch focus to %q, got %q", "detail", got)
+	}
+	ts.Draw(root)
+	detailFocusedText := ts.Text()
+	if !strings.Contains(detailFocusedText, "▸ System") {
+		t.Fatalf("expected active column marker on System, got:\n%s", detailFocusedText)
+	}
+
+	// Arrow Right / Left switches active sub-column and updates header indicator.
+	ts.SendKey(root, tcell.KeyRight, 0, tcell.ModNone)
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "▸ Conditions") || !strings.Contains(ts.Text(), "2/3 Conditions") {
+		t.Fatalf("expected active column 2/3 Conditions after Right arrow, got:\n%s", ts.Text())
+	}
+	ts.SendKey(root, tcell.KeyLeft, 0, tcell.ModNone)
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "▸ System") {
+		t.Fatalf("expected active column restored to System after Left arrow, got:\n%s", ts.Text())
+	}
+
+	// 'x' expands System Detail hiding Pods and rendering untruncated/extra fields.
+	ts.SendRune(root, 'x')
+	if !panel.IsExpanded() {
+		t.Fatal("expected System Detail expanded after 'x'")
+	}
+	ts.Draw(root)
+	expandedText := ts.Text()
+	for _, want := range []string{
+		"[expanded]",
+		longOS,
+		"machine-id-1234567890abcdef",
+		"sys-uuid-expanded-999",
+		longLabel,
+		"dedicated=gpu:NoSchedule",
+	} {
+		if !strings.Contains(expandedText, want) {
+			t.Fatalf("expected %q in expanded System Detail, got:\n%s", want, expandedText)
+		}
+	}
+	if strings.Contains(expandedText, "Pods (1)") {
+		t.Fatalf("expected Pods panel hidden while System Detail expanded, got:\n%s", expandedText)
+	}
+
+	// HandleEscape collapses System Detail without invoking onBack.
+	if !panel.HandleEscape() || panel.IsExpanded() || backTriggered {
+		t.Fatal("expected HandleEscape to collapse System Detail expand without calling onBack")
+	}
+
+	// Enter and 'v' trigger Node YAML.
+	ts.SendKey(root, tcell.KeyEnter, 0, tcell.ModNone)
+	if !yamlTriggered {
+		t.Fatal("expected Enter on focused System Detail to trigger Node YAML")
+	}
+	yamlTriggered = false
+	ts.SendRune(root, 'v')
+	if !yamlTriggered {
+		t.Fatal("expected 'v' on focused System Detail to trigger Node YAML")
+	}
+
+	// Monochrome theme renders cleanly with default colors only.
+	if _, err := ui.ResolveAndApplyTheme("monochrome", "none"); err != nil {
+		t.Fatalf("ResolveAndApplyTheme monochrome failed: %v", err)
+	}
+	monoTS, err := ui.NewTestScreen(160, 44)
+	if err != nil {
+		t.Fatalf("NewTestScreen monochrome failed: %v", err)
+	}
+	t.Cleanup(monoTS.Close)
+
+	monoPanel := NewDetailPanel()
+	monoPanel.SetAppFocus(monoTS.Focus)
+	monoRoot := monoPanel.GetRootView()
+	monoPanel.DrawBody(detailData)
+	monoTS.Draw(monoRoot)
+	monoPanel.InitFocus()
+	monoTS.Draw(monoRoot)
+	monoTS.SendKey(monoRoot, tcell.KeyTab, 0, tcell.ModNone)
+	monoTS.Draw(monoRoot)
+
+	screen := monoTS.Screen()
+	w, h := screen.Size()
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			_, _, style, _ := screen.GetContent(x, y)
+			fg, bg, _ := style.Decompose()
+			if fg != tcell.ColorDefault || bg != tcell.ColorDefault {
+				t.Fatalf("expected default colors in monochrome at (%d,%d), got fg=%v bg=%v", x, y, fg, bg)
+			}
+		}
+	}
+}

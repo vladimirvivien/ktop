@@ -417,3 +417,112 @@ func TestWorkloadsPageAndDetail_ExpandCollapse(t *testing.T) {
 		t.Fatal("expected Tab to collapse Workload Detail events expand")
 	}
 }
+
+func TestWorkloadDetailPanel_UniformDetailColumnsAndExpand(t *testing.T) {
+	ts, err := ui.NewTestScreen(160, 44)
+	if err != nil {
+		t.Fatalf("NewTestScreen failed: %v", err)
+	}
+	t.Cleanup(ts.Close)
+
+	detail := NewDetailPanel()
+	detail.SetAppFocus(ts.Focus)
+
+	yamlTriggered := false
+	backCalled := false
+	detail.SetOnViewYAML(func(d *model.WorkloadDetailData) {
+		if d != nil && d.Name == "web" {
+			yamlTriggered = true
+		}
+	})
+	detail.SetOnBack(func() { backCalled = true })
+
+	longLabel := "frontend-production-canary-build-v2"
+	longImage := "ghcr.io/org/web-frontend:v2.14.0-build.12345"
+	detail.DrawBody(&model.WorkloadDetailData{
+		Kind:           model.WorkloadKindDeployment,
+		Namespace:      "default",
+		Name:           "web",
+		Status:         "Ready",
+		Desired:        2,
+		Ready:          2,
+		StrategyDetail: "RollingUpdate (25% surge / 25% unavail)",
+		Images:         []string{longImage},
+		Labels: map[string]string{
+			"tier": longLabel,
+		},
+		OwnedPods: []*model.PodModel{{Namespace: "default", Name: "web-1", Node: "worker-1", Status: "Running", ReadyContainers: 1, TotalContainers: 1}},
+		Events:    []corev1.Event{{Reason: "Scaled", Type: "Normal", Message: "scaled up"}},
+	})
+
+	root := detail.GetRootView()
+	ts.Draw(root)
+	detail.InitFocus()
+	ts.Draw(root)
+
+	if got := detail.GetFocusedPanelName(); got != "pods" {
+		t.Fatalf("expected InitFocus to land on %q, got %q", "pods", got)
+	}
+
+	// Tab cycles pods -> events -> detail.
+	ts.SendKey(root, tcell.KeyTab, 0, tcell.ModNone)
+	if got := detail.GetFocusedPanelName(); got != "events" {
+		t.Fatalf("expected first Tab to move focus to %q, got %q", "events", got)
+	}
+	ts.SendKey(root, tcell.KeyTab, 0, tcell.ModNone)
+	if got := detail.GetFocusedPanelName(); got != "detail" {
+		t.Fatalf("expected second Tab to move focus to %q, got %q", "detail", got)
+	}
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "▸ Spec & Rollout") {
+		t.Fatalf("expected active column marker on Spec & Rollout, got:\n%s", ts.Text())
+	}
+
+	// Right / Left arrow switches sub-columns.
+	ts.SendKey(root, tcell.KeyRight, 0, tcell.ModNone)
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "▸ Conditions & Status") {
+		t.Fatalf("expected active column on Conditions & Status after Right arrow, got:\n%s", ts.Text())
+	}
+	ts.SendKey(root, tcell.KeyLeft, 0, tcell.ModNone)
+	ts.Draw(root)
+	if !strings.Contains(ts.Text(), "▸ Spec & Rollout") {
+		t.Fatalf("expected active column restored to Spec & Rollout after Left arrow, got:\n%s", ts.Text())
+	}
+
+	// 'x' expands Deployment Detail hiding Owned Pods and Events and showing untruncated metadata.
+	ts.SendRune(root, 'x')
+	if !detail.IsExpanded() {
+		t.Fatal("expected Deployment Detail expanded after 'x'")
+	}
+	ts.Draw(root)
+	expandedText := ts.Text()
+	for _, want := range []string{
+		"[expanded]",
+		longImage,
+		longLabel,
+	} {
+		if !strings.Contains(expandedText, want) {
+			t.Fatalf("expected %q in expanded Deployment Detail, got:\n%s", want, expandedText)
+		}
+	}
+	if strings.Contains(expandedText, "Owned Pods") || strings.Contains(expandedText, "Events (1)") {
+		t.Fatalf("expected Owned Pods and Events hidden while Deployment Detail expanded, got:\n%s", expandedText)
+	}
+
+	// Esc collapses expand without calling onBack.
+	if !detail.HandleEscape() || detail.IsExpanded() || backCalled {
+		t.Fatal("expected HandleEscape to collapse Deployment Detail expand without calling onBack")
+	}
+
+	// Enter and 'v' trigger YAML.
+	ts.SendKey(root, tcell.KeyEnter, 0, tcell.ModNone)
+	if !yamlTriggered {
+		t.Fatal("expected Enter on focused Deployment Detail to trigger YAML")
+	}
+	yamlTriggered = false
+	ts.SendRune(root, 'v')
+	if !yamlTriggered {
+		t.Fatal("expected 'v' on focused Deployment Detail to trigger YAML")
+	}
+}

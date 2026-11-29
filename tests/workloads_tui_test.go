@@ -200,7 +200,9 @@ func TestWorkloadsTUI_EndToEndNavigationAndDrillDown(t *testing.T) {
 		}
 	}
 
-	// Deployment Detail is active on entry; pressing Enter opens the full YAML modal.
+	// Owned Pods starts focused on entry; Tab twice (pods -> events -> detail) to focus Deployment Detail, then press Enter to open YAML modal.
+	sendAppKey(ts, app, tcell.KeyTab, 0, tcell.ModNone)
+	sendAppKey(ts, app, tcell.KeyTab, 0, tcell.ModNone)
 	sendAppKey(ts, app, tcell.KeyEnter, 0, tcell.ModNone)
 	if !app.HasActiveModalPage() {
 		t.Fatal("expected Enter on active Deployment Detail to open YAML modal")
@@ -218,7 +220,7 @@ func TestWorkloadsTUI_EndToEndNavigationAndDrillDown(t *testing.T) {
 		t.Fatal("expected ESC to dismiss YAML modal")
 	}
 
-	// Tab moves focus from Deployment Detail -> Owned Pods; Enter opens the shared Pod Inspector modal.
+	// Tab wraps focus from Deployment Detail -> Owned Pods; Enter opens the shared Pod Inspector modal.
 	sendAppKey(ts, app, tcell.KeyTab, 0, tcell.ModNone)
 	sendAppKey(ts, app, tcell.KeyEnter, 0, tcell.ModNone)
 	if !app.HasActiveModalPage() {

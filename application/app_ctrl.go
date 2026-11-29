@@ -1381,27 +1381,37 @@ func (app *Application) updateFooterContext() {
 	}
 
 	var detailExpanded bool
+	var detailFocused string
 	if detail := app.getActiveDetailPanel(); detail != nil {
 		if exp, ok := detail.(ui.ExpandablePanel); ok {
 			detailExpanded = exp.IsExpanded()
+		}
+		if fp, ok := detail.(interface{ GetFocusedPanelName() string }); ok {
+			detailFocused = fp.GetFocusedPanelName()
 		}
 	}
 
 	switch current.PageType {
 	case PageNodeDetail:
-		ctx = ui.NodeDetailContext{FocusedPanel: "events", Expanded: detailExpanded}
-	case PagePodDetail:
-		ctx = ui.PodDetailContext{FocusedPanel: "events", Expanded: detailExpanded}
-	case PageWorkloadDetail:
-		focused := "detail"
-		if detail := app.getActiveDetailPanel(); detail != nil {
-			if fp, ok := detail.(interface{ GetFocusedPanelName() string }); ok {
-				focused = fp.GetFocusedPanelName()
-			}
+		if detailFocused == "" {
+			detailFocused = "pods"
 		}
-		ctx = ui.WorkloadDetailContext{FocusedPanel: focused, Expanded: detailExpanded}
+		ctx = ui.NodeDetailContext{FocusedPanel: detailFocused, Expanded: detailExpanded}
+	case PagePodDetail:
+		if detailFocused == "" {
+			detailFocused = "containers"
+		}
+		ctx = ui.PodDetailContext{FocusedPanel: detailFocused, Expanded: detailExpanded}
+	case PageWorkloadDetail:
+		if detailFocused == "" {
+			detailFocused = "pods"
+		}
+		ctx = ui.WorkloadDetailContext{FocusedPanel: detailFocused, Expanded: detailExpanded}
 	case PageContainerLogs:
-		ctx = ui.ContainerDetailContext{FocusedPanel: "logs", Expanded: detailExpanded}
+		if detailFocused == "" {
+			detailFocused = "logs"
+		}
+		ctx = ui.ContainerDetailContext{FocusedPanel: detailFocused, Expanded: detailExpanded}
 	default:
 		ctx = ui.PageContext{
 			FocusedPanel: app.getFocusedPanelName(),
