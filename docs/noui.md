@@ -49,6 +49,7 @@ Each snapshot computes `summary.health_score` starting at `100` and applies boun
 | Condition | Deduction | Source Field |
 | :--- | :--- | :--- |
 | Unready nodes | `-30` per unready node | `nodes_count - nodes_ready` |
+| Unhealthy control-plane components (SLIs) | `-15` per unhealthy component (max `-30`) | `sli_available`, `sli_unhealthy_components` |
 | Pod failures, OOM kills, or crash loops | `-15` if any count is above `0` | `failed_pods`, `oom_kill_count`, `crashloop_pods` |
 | High Pressure Stall Information (PSI) | `-10` if dominant node stall axis exceeds `20%` | `avg_node_cpu_stall_pct`, `avg_node_mem_stall_pct`, `avg_node_io_stall_pct` |
 | Active node pressure conditions | `-5` per pressured node | `node_pressure_count` |
@@ -109,7 +110,7 @@ In `-o json` mode (the default), `ktop` buffers snapshots across the collection 
 ```json
 {
   "metadata": {
-    "ktop_version": "v0.7.1",
+    "ktop_version": "v0.8.0",
     "collection_start": "2026-11-15T12:00:00Z",
     "collection_end": "2026-11-15T12:00:30Z",
     "duration_seconds": 30.012,
@@ -118,7 +119,7 @@ In `-o json` mode (the default), `ktop` buffers snapshots across the collection 
   },
   "cluster": {
     "context": "prod-cluster",
-    "kubernetes_version": "v1.36.0",
+    "kubernetes_version": "v1.37.0",
     "metrics_source": "prometheus",
     "ready": true,
     "psi_beta": false
@@ -209,7 +210,7 @@ In `-o json` mode (the default), `ktop` buffers snapshots across the collection 
 
 ### Streaming Lines (`-o jsonl`)
 
-In `jsonl` mode, `ktop` emits each `samples` element immediately as one self-contained, single-line JSON object flushed to `stdout` at every `--interval` tick. Each line contains `timestamp`, `cluster`, `summary`, `nodes`, and `pods`.
+In `jsonl` mode, `ktop` emits each `samples` element immediately as one self-contained, single-line JSON object flushed to `stdout` at every `--interval` tick. Each line includes `timestamp`, `cluster`, `summary`, `nodes`, and `pods`, along with collected section snapshots (`workloads`, `events`, `storage`, `network`, `governance`, and `slis`) when present.
 
 ## Operational Exit Codes
 

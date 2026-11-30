@@ -129,109 +129,123 @@ This is the most compatible option for managed Kubernetes services.
 
 ## Navigation
 
-ktop uses a hierarchical navigation model:
+`ktop` organizes cluster inspection into five primary tabs (`[1]`–`[5]`), paired with in-place drill-down pages and elevated `ModalBox` overlays:
 
-```
-Overview  → Node Detail     → Pod Detail → Container Detail
-          → Pod Detail      → Container Detail
-Workloads → Workload Detail → Pod Detail → Container Detail
-Storage   → PVC / PV YAML Modal
-Network   → Service / Ingress YAML Modal
-Events    → Event Detail Modal → Pod / Node / Workload Inspector
-```
+![ktop v0.8.0 Navigation Map](images/arch-navigation-map.svg)
 
-Switch top-level tabs at any time using `1`–`5` or `<` / `>`. Launch directly onto a specific page with `--page=workloads`, `--page=storage`, `--page=network`, `--page=events`, or `ui.default_page` in `~/.ktop/config.yaml`.
+Switch top-level tabs at any time using `1`–`5` or `<` / `>`. Launch directly onto a specific page with `--page=overview`, `--page=workloads`, `--page=storage`, `--page=network`, `--page=events`, or `ui.default_page` in `~/.ktop/config.yaml`.
 
 ### Key Controls
 
 | Key | Action |
 |-----|--------|
-| **Enter** | Drill down into selected node, pod, or container |
-| **ESC** | Go back to previous page (or clear filter / restore expanded table) |
-| **Tab** | Cycle focus between panels (restores any expanded table first) |
-| **x** | Expand / restore the focused table or logs panel to full view |
-| **? / F1** | Toggle keyboard shortcuts help overlay modal |
-| **y / Y** | Copy selected resource name to clipboard |
+| **1–5 / &lt; / &gt;** | Switch between `[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, and `[5] Events` |
+| **Tab / Shift+Tab** | Cycle focus between header, tables, and detail sections (restores any expanded panel first) |
+| **Enter** | Drill down into the selected Node, Pod, Workload, Container, or Event |
+| **v** | Inspect full resource YAML inside a floating scrollable modal (`y` copies YAML to clipboard) |
+| **← / → (h / l)** | Switch columns on 3-column detail cards (`System Detail`, `Pod Detail`, `Container Detail`) |
+| **↑ / ↓ (j / k)** | Navigate table rows, modal lists, or scroll within the active detail column |
+| **x** | Expand or restore any focused table, detail card, or container log view to full workspace height |
+| **? / F1** | Toggle the context-sensitive keyboard shortcuts modal |
+| **y / Y** | Copy selected resource name (or YAML / event details inside overlays) to clipboard |
 | **=** | Open column customization dialog to toggle visible columns |
-| **/** | Filter table rows by text (or filter namespace in Header) |
+| **/** | Filter focused table rows by text (or filter namespace when Header is focused) |
+| **ESC** | Close modal, clear filter, restore expanded panel, return to previous view, or double-ESC quit |
 | **Ctrl+C** | Quit immediately |
 
-### Tips
+### Selection Memory & Tips
 
-- The **footer** shows available shortcuts for the current context
-- Press **?** anywhere to view context-sensitive keyboard shortcuts
-- Press **y** to copy the selected node, pod, or container name to the clipboard
-- Press **=** to customize which columns appear in the Nodes or Pods tables
-- Press **ESC twice** from the Overview page to quit (first ESC shows confirmation)
-- When a table column header has a highlighted letter, press that letter to sort by that column (repeat to toggle ascending/descending)
-- Press `/` when the header is focused to filter pods by namespace
-- Node and Pod detail pages show live PSI pressure stall indicators for CPU, memory, and I/O in the Info header
+- **Identity-based selection memory**: Moving focus between panels or returning from a drill-down view remembers the last selected row by resource identity rather than resetting the cursor to row 0. First-time focus initializes cleanly on the first row.
+- **Dimmed modal backdrops**: Opening Pod Inspector, YAML viewer, Help (`?`), or Event Detail modals renders an elevated `ModalBox` over a dimmed header and workspace while keeping the bottom shortcut footer bright and legible.
+- **Contextual footer**: The bottom bar updates automatically with keys for the active tab, modal, detail card, or log viewer.
+- **Sorting**: Column headers underline a shortcut letter (such as `n` Name, `c` CPU, `m` Memory, `l` Stall); press the key to sort ascending/descending.
+- **Graceful telemetry degradation**: When metrics endpoints are unreachable (`metrics-server` without PSI/Net/Disk or `--metrics-source=none`), all five tabs stay navigable, showing `unavailable` indicators where stream counters do not apply.
 
 ## Pages
 
-### Overview
+### Overview (`[1]`)
 
-The main dashboard showing cluster health at a glance. Displays summary statistics, nodes with their resource usage, and pods with status and metrics.
+Overview presents cluster-wide health and resource consumption at a glance, combining the Cluster Summary dashboard (`Health %`, `Uptime`, node/pod/storage counts, `CPU`, `MEM`, `Net`, `Disk` sparklines, `Stall`, `SLIs`, `KSM`), the Nodes table, and the Pods table.
 
-**Navigation:** Select a node or pod and press Enter to see details. Press Tab to move between panels.
+![ktop Overview workspace](images/ktop.png)
 
-### Workloads
+Select any Node or Pod and press `Enter` to open its detail view, or press `v` on any row to inspect its live YAML manifest.
 
-Groups application controllers into a two-column layout of four sortable, filterable panels alongside a single-line Summary rollup bar:
+### Workloads (`[2]`)
 
-- **Deployments** (`NS`, `NAME`, `READY`, `CPU`, `MEM`, `AGE`, `STATUS`)
-- **StatefulSets** (`NS`, `NAME`, `READY`, `CPU`, `MEM`, `AGE`, `STATUS`)
-- **DaemonSets** (`NS`, `NAME`, `READY`, `CPU`, `MEM`, `AGE`, `STATUS`)
-- **Jobs** (`NS`, `NAME`, `COMPLETIONS`, `AGE`, `STATUS`)
+Workloads groups controllers into four equal-quadrant, filterable panels beneath a single-line Summary rollup bar: **Deployments**, **StatefulSets**, **DaemonSets**, and **Jobs**.
 
-The `CPU` and `MEM` columns sum live CPU and memory usage across each workload's active owned pods.
+![ktop Workloads tab](images/ktop-workloads.png)
 
-Press `Tab` to move across Workload sections and `Enter` on any row to open its detail view (`Deployment Detail`, `StatefulSet Detail`, `DaemonSet Detail`, or `Job Detail`), displaying replica/rollout state, container images, aggregated CPU/memory usage vs. requests/limits, rollout conditions, scoped events, and owned pods. Press `Enter` while the detail panel is active to inspect the full object YAML in a scrollable modal (`y` copies YAML to clipboard), or `Tab` to **Owned Pods** and press `Enter` to drill into Pod Detail.
+Each workload `CPU` and `MEM` column aggregates live usage across its active owned pods. Press `Tab` to step through quadrants, `x` to expand the focused table, and `Enter` to open Workload Detail. Inside Workload Detail, initial focus lands on **Owned Pods** so you can inspect replica pods with `Enter`, or `Tab` to the workload card and press `v` for YAML.
 
-### Events
+### Storage (`[3]`)
 
-Displays a live, chronological cluster- or namespace-wide stream of Kubernetes Events across all resource kinds (`LAST SEEN`, `TYPE`, `REASON`, `OBJECT`, `NS`, `COUNT`, `MESSAGE`), paired with a single-line Summary bar reporting total events, warning/normal counts, top firing reason, and active stream filters.
+Storage tracks cluster volume capacity and I/O in a Summary bar (`PVCs`, `PVs`, `Classes`, total allocated/used capacity, Disk I/O) above equal `1:1` tables for **`🗄 PersistentVolumeClaims`** and **`💿 PersistentVolumes`**.
+
+![ktop Storage tab](images/ktop-storage.png)
+
+Use `Fill%` and `Inodes%` (when Prometheus kubelet volume metrics are active) to spot volumes approaching saturation, press `x` to expand either table, or press `v` to inspect claim/volume specs in YAML.
+
+### Network (`[4]`)
+
+Network summarizes service endpoints and ingress routing above equal `1:1` tables for **Services** and **Ingresses**, flagging zero-endpoint Services and displaying cluster-wide `RX` / `TX` rates, packet drops (`Drops`), and interface errors (`Errs`).
+
+![ktop Network tab](images/ktop-network.png)
+
+`[4] Network` reads cluster `RX` and `TX` rates from the same shared atomic cache as `[1] Overview`, so aggregate network throughput stays consistent across both tabs.
+
+### Events (`[5]`)
+
+Events streams Kubernetes `Normal` and `Warning` events cluster-wide or scoped to the active namespace (`LAST SEEN`, `TYPE`, `REASON`, `OBJECT`, `NS`, `COUNT`, `MESSAGE`), with a top Summary bar showing counts, top firing reason, and stream mode (`[ALL · LIVE]`).
+
+![ktop Events tab](images/ktop-events.png)
 
 **Controls:**
 - `w` — Toggle **Warnings only** vs. all events
-- `f` — Toggle **Follow (LIVE)** vs. **Paused** (freezes the table while tracking incoming event count in the summary bar)
-- `/` — Substring filter across type, reason, object, namespace, source, and message
+- `f` — Toggle **Follow (LIVE)** vs. **Paused**
+- `/` — Filter across type, reason, object, namespace, source, and message
 - `y` — Copy selected event summary to clipboard
-- `Enter` — Open the floating **Event Detail** modal displaying full metadata and the untruncated word-wrapped message (`g` inspects the involved Pod, Node, or Workload when supported; `v` opens raw Event YAML; `y` copies the full message; `ESC`/`q` closes)
+- `Enter` — Open the floating **Event Detail** overlay (`g` jumps to the involved Pod, Node, or Workload; `v` views Event YAML)
 
 ### Node Detail
 
-Shows everything about a single node: system information, conditions (Ready, MemoryPressure, etc.), recent events, and all pods running on that node.
+Node Detail displays node summary telemetry (`CPU`, `MEM`, `Net`, `Disk`, PSI) alongside the uniform 3-column **System Detail** card (`System`, `Conditions`/`Events`, `Labels`/`Annotations`) and the **Pods** table for pods scheduled on that node.
 
-**Navigation:** Select a pod and press Enter. Press ESC to return to Overview.
+![Node Detail with expanded 3-column System Detail](images/ktop-detail-expanded.png)
 
-### Pod Detail
+Use `Tab` to move between **Pods** and **System Detail**. On **System Detail**, press `←/→ (h/l)` to switch active columns, `↑/↓ (j/k)` to scroll long lists, `x` to expand the 3-column detail card to full height (`x` again to restore), and `Enter` or `v` to inspect the Node YAML manifest.
 
-Displays pod conditions, events, and a list of containers. Shows per-container CPU and memory usage.
+### Pod Detail & Floating Overlays
 
-**Navigation:** Select a container and press Enter for logs. Press `n` to jump to the node this pod runs on. Press ESC to go back.
+Pressing `Enter` on a Pod from Overview, Node Detail, or Workload Detail opens the **Pod Inspector** inside an elevated `ModalBox` frame over a dimmed workspace background, combining Pod metrics sparklines, PSI and CPU throttling (`CFS`) gauges, the uniform 3-column **Pod Detail** card (`Pod Info`, `Conditions`/`Resources`, `Labels`/`Annotations`), and the **Containers** table.
+
+![Floating ModalBox Pod Inspector overlay](images/ktop-pod-modal.png)
+
+Press `Enter` or `l` on any container row to enter Container Detail and streaming logs, `n` to jump to the host node, `x` to expand either `Pod Detail` or `Containers`, `v` for Pod YAML, or `ESC` to close the modal.
 
 ### Container Detail
 
-Shows container specification (image, ports, probes, resource limits) and live streaming logs.
+Container Detail displays container configuration, images, ports, probes, and limits inside an expandable 3-column **Container Detail** card paired with live streaming container logs.
 
-**Log controls:**
-- `s` - Toggle streaming on/off
-- `t` - Toggle timestamps
-- `w` - Toggle line wrap
-- `m` - Load 100 more older lines
-- `x` - Expand logs to full screen
-- `/` - Filter logs (grep-style)
-- `g/G` - Jump to top/bottom
+**Log & Detail controls:**
+- `s` — Toggle log streaming on/off
+- `t` — Toggle log timestamps
+- `w` — Toggle line wrap
+- `m` — Load 100 older log lines
+- `x` — Expand focused logs or Container Detail card to full screen
+- `/` — Filter logs (`grep`-style)
+- `g / G` — Jump to top or bottom of logs
+- `← / → (h / l)` — Switch active column on the Container Detail card
 
-Press ESC to return to Pod Detail. If filtering is active, first ESC exits filter mode.
+Press `ESC` to close active log filters first, then return to Pod Detail.
 
 ## Configuration & Session Logs
 
-ktop creates and manages user files in `~/.ktop/`:
+`ktop` stores user configuration and diagnostic logs under `~/.ktop/`:
 
-- `~/.ktop/config.yaml` — Declarative configuration file for default metrics sources and customized column selections.
-- `~/.ktop/logs/ktop.log` — Rolling session logs for operational diagnostics (automatically rotates up to 5 archive files at 10MB each).
+- `~/.ktop/config.yaml` — Declarative defaults for metrics sources, visible columns, default page, and terminal themes.
+- `~/.ktop/ktop.log` — Automatic rotating diagnostic session log (retains up to 5 archive files at 10MB each).
 
 ## Troubleshooting
 

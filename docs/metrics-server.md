@@ -22,45 +22,16 @@ ktop
 
 ## Architecture
 
-```
-┌───────────────────────────────────────────────────┐
-│              Kubernetes Cluster                    │
-│  ┌──────────────────┐  ┌──────────────────┐       │
-│  │     kubelet      │  │     kubelet      │       │
-│  │   (per node)     │  │   (per node)     │       │
-│  └────────┬─────────┘  └────────┬─────────┘       │
-│           └──────────┬──────────┘                 │
-│                      │                            │
-│           ┌──────────▼──────────┐                 │
-│           │   Metrics Server    │                 │
-│           │  (cluster-wide)     │                 │
-│           └──────────┬──────────┘                 │
-└──────────────────────┼────────────────────────────┘
-                       │
-              ┌────────▼────────┐
-              │ Kubernetes API  │  metrics.k8s.io/v1beta1
-              │ /apis/metrics/  │
-              └────────┬────────┘
-                       │
-              ┌────────▼────────┐
-              │MetricsServerSrc │  metrics/k8s/metrics_server_source.go
-              │ (ktop adapter)  │  - API queries
-              └────────┬────────┘  - local history buffers
-                       │
-              ┌────────▼────────┐
-              │   ktop Views    │
-              │  (UI display)   │
-              └─────────────────┘
-```
+![Metrics Server Pipeline and Graceful Degradation](images/arch-metrics-server.svg)
 
 ### How It Works
 
-ktop queries the Metrics Server through the standard Kubernetes API:
+`ktop` queries Metrics Server through the Kubernetes API using the GA `metrics.k8s.io/v1` endpoint and falls back automatically to `metrics.k8s.io/v1beta1` on older clusters:
 
-- **Node metrics**: `/apis/metrics.k8s.io/v1beta1/nodes`
-- **Pod metrics**: `/apis/metrics.k8s.io/v1beta1/pods`
+- **Node metrics**: `/apis/metrics.k8s.io/v1/nodes` (fallback `/apis/metrics.k8s.io/v1beta1/nodes`)
+- **Pod metrics**: `/apis/metrics.k8s.io/v1/pods` (fallback `/apis/metrics.k8s.io/v1beta1/pods`)
 
-These endpoints are available wherever you can run `kubectl top`.
+These endpoints work wherever `kubectl top` works.
 
 ## Metrics Collected
 
@@ -151,21 +122,16 @@ kubectl auth can-i list nodes.metrics.k8s.io
 
 ## Limitations
 
-1. **Basic metrics only**: CPU and memory usage. No network, disk, or load metrics.
+1. **Basic metrics only**: CPU and memory usage. PSI stall percentages, CPU throttling, network RX/TX rates, disk I/O, and volume fill metrics are unavailable (`unavailable` / `-`) because Metrics Server does not expose them.
+2. **No native history**: Metrics Server provides point-in-time snapshots only. `ktop` maintains local ring buffers for sparklines while open, and history clears on exit.
+3. **Aggregated values**: Container metrics are pre-aggregated on an upstream scrape cycle (typically 15–60s), making short bursts less visible than direct Prometheus scraping.
 
-2. **No native history**: Metrics Server provides point-in-time snapshots only. ktop maintains local buffers for sparklines, but history is lost on restart.
+## Graceful Degradation & Fallback
 
-3. **Aggregated values**: Container metrics are pre-aggregated. Less granular than Prometheus.
+Every tab (`[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, and `[5] Events`) remains functional regardless of telemetry source. When `--metrics-source` is omitted, `ktop`:
 
-4. **Sampling delay**: Metrics Server typically updates every 15 seconds. Real-time precision is limited.
+1. Attempts direct Prometheus scraping via kubelet proxies first.
+2. Falls back to Metrics Server (`metrics.k8s.io/v1`, then `v1beta1`) if direct node proxy RBAC is unavailable.
+3. Falls back cleanly to Kubernetes resource specs (requests/limits and object state) when no metrics API responds or `--metrics-source=none` is set.
 
-## Fallback Behavior
-
-When `--metrics-source` is not specified:
-1. ktop tries Prometheus mode first
-2. If RBAC denies access, falls back to Metrics Server
-3. If Metrics Server is unavailable, shows resource requests/limits only
-
-When `--metrics-source=metrics-server` is explicitly set:
-- Uses Metrics Server exclusively
-- Falls back to requests/limits if Metrics Server is unavailable
+Panels that depend exclusively on Prometheus telemetry display explicit `unavailable` indicators rather than failing or hiding object inventory.

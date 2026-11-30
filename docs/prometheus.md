@@ -33,62 +33,27 @@ Default settings: 5s scrape interval, 1h retention, 10,000 max samples, kubelet+
 
 ## Architecture
 
-```
-┌───────────────────────────────────────────────────┐
-│              Kubernetes Cluster                    │
-│  ┌──────────────────┐  ┌──────────────────┐       │
-│  │     kubelet      │  │     cAdvisor     │       │
-│  │    /metrics      │  │ /metrics/cadvisor│       │
-│  └────────┬─────────┘  └────────┬─────────┘       │
-└───────────┼─────────────────────┼─────────────────┘
-            │                     │
-            └──────────┬──────────┘
-                       │
-              ┌────────▼────────┐
-              │    Scraper      │  prom/scraper.go
-              │ (discovery +    │  - discovers endpoints
-              │  HTTP fetch)    │  - parses Prometheus format
-              └────────┬────────┘
-                       │
-              ┌────────▼────────┐
-              │    Storage      │  prom/storage.go
-              │ (in-memory      │  - ring buffers per series
-              │  time series)   │  - retention management
-              └────────┬────────┘
-                       │
-              ┌────────▼────────┐
-              │PromMetricsSource│  metrics/prom/prom_source.go
-              │ (ktop adapter)  │  - rate calculations
-              └────────┬────────┘  - aggregations
-                       │
-              ┌────────▼────────┐
-              │   ktop Views    │
-              │  (UI display)   │
-              └─────────────────┘
-```
+![Direct Prometheus Scraping Pipeline](images/arch-prometheus-pipeline.svg)
 
 ### How Scraping Works
 
-ktop accesses metrics **through the Kubernetes API proxy**, not by directly connecting to node IPs:
+`ktop` fetches metrics through the **Kubernetes API server node proxy**, so you do not need direct network connectivity, NodePorts, or bastion tunnels to node IPs. Any host where `kubectl` works can run `ktop`.
 
-- You don't need direct network access to node IPs
-- No VPN or bastion hosts required
-- Works from anywhere you can run `kubectl`
+The API server proxies requests per node to:
 
-The API server proxies requests:
-- **Kubelet**: `/api/v1/nodes/{node}/proxy/metrics`
+- **Kubelet**: `/api/v1/nodes/{node}/proxy/metrics`, `/metrics/slis`, and `/metrics/probes`
 - **cAdvisor**: `/api/v1/nodes/{node}/proxy/metrics/cadvisor`
+- **kube-state-metrics** (when detected via `--ksm auto` or `--ksm-endpoint`): service proxy or configured HTTP(S) endpoint
 
 ## Components
 
-ktop currently scrapes metrics from the following Kubernetes components:
+`ktop` collects telemetry from the following Kubernetes endpoints:
 
-| Component | Port | Metrics Provided |
-|-----------|------|------------------|
-| `kubelet` | 10250 | Node CPU, memory, pod counts |
-| `cadvisor` | 10250 | Container CPU, memory, network I/O, disk I/O |
-
-These components provide comprehensive node and container-level metrics for monitoring cluster health. Additional Kubernetes control plane and workload components will be added in future releases to provide deeper cluster visibility.
+| Component | Source Endpoint | Metrics Provided |
+|-----------|-----------------|------------------|
+| `kubelet` | `/metrics`, `/metrics/slis`, `/metrics/probes` | Node CPU, memory, pod counts, volume stats, control-plane SLIs, probe status |
+| `cadvisor` | `/metrics/cadvisor` | Container CPU, memory, PSI pressure stalls, CFS throttling, network I/O, disk I/O |
+| `kube-state-metrics` | Cluster service (`--ksm auto`) | Deployment/StatefulSet/DaemonSet/Job replicas, HPA limits, storage bindings |
 
 ## Metrics Collected
 
@@ -126,6 +91,10 @@ These components provide comprehensive node and container-level metrics for moni
 
 Workload container metrics exclude the `POD` pause container; packet drop and network error series keep both node-root (`id="/"`) and pod-sandbox (`container="POD"`) series so per-pod and cluster drop/error rates are preserved.
 
+### PSI, Throttling, and Overview/Network RX/TX Parity
+
+When Prometheus endpoints are active, `ktop` derives Pressure Stall Information (`container_pressure_cpu_*`, `container_pressure_memory_*`, `container_pressure_io_*`), CPU CFS throttling (`container_cpu_cfs_throttled_periods_total` / `container_cpu_cfs_periods_total`), `/metrics/slis`, and `/metrics/probes` health signals inside its bounded ring-buffer store. Cluster network receive and transmit throughput rates (`RX`/`TX`) are computed from node root cAdvisor series and written to a shared atomic cache, keeping `[1] Overview` and `[4] Network` throughput totals synchronized.
+
 ## Configuration
 
 ### CLI Flags
@@ -137,6 +106,8 @@ Workload container metrics exclude the `POD` pause container; packet drop and ne
 | `--prometheus-retention` | `1h` | How long to keep metrics (min: 5m) |
 | `--prometheus-max-samples` | `10000` | Max samples per time series |
 | `--prometheus-components` | `kubelet,cadvisor` | Components to scrape |
+| `--ksm` | `auto` | `kube-state-metrics` enrichment: `auto` or `off` |
+| `--ksm-endpoint` | `""` | Explicit `kube-state-metrics` URL or `namespace/service[:port]` |
 
 ## RBAC Requirements
 

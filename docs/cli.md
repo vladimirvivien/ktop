@@ -39,10 +39,10 @@ ktop uses your kubeconfig file (from `$KUBECONFIG` or `~/.kube/config`) to conne
 
 | Component | Description |
 |-----------|-------------|
-| `kubelet` | Node metrics (CPU, memory, pod counts) |
-| `cadvisor` | Container metrics (CPU, memory, network I/O, disk I/O) |
+| `kubelet` | Node metrics (CPU, memory, pod counts, PSI pressure, `/metrics/slis`, `/metrics/probes`) |
+| `cadvisor` | Container metrics (CPU, memory, throttling, network I/O, disk I/O, volume stats) |
 
-Additional control plane components (apiserver, etcd, scheduler, controller-manager, kube-proxy) will be added in future releases.
+In addition to kubelet components, `ktop` auto-discovers `kube-state-metrics` (`--ksm auto`) for workload rollout, HPA limit, and persistent volume telemetry.
 
 ## Display Options Flags
 
@@ -50,7 +50,7 @@ Additional control plane components (apiserver, etcd, scheduler, controller-mana
 |------|-------------|
 | `--node-columns` | Comma-separated node columns to show |
 | `--pod-columns` | Comma-separated pod columns to show |
-| `--show-all-columns` | Show all columns (default: true) |
+| `--show-all-columns` | Show all columns (default: false) |
 | `--sort-nodes` | Initial sort column and order for nodes (e.g. `+Name`, `-Memory`) |
 | `--sort-pods` | Initial sort column and order for pods (e.g. `-Memory`, `+CPU`) |
 | `--theme` | UI color theme: `auto` (default), `dark`, `light`, `ansi`, or `monochrome` |

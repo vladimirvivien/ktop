@@ -24,6 +24,8 @@ The label names the dominant axis — whichever of CPU / MEM / IO has the highes
 
 ## Why PSI, not just CPU%
 
+![Why PSI Reveals Contention That CPU% Hides](images/psi-cpu-comparison.svg)
+
 | Pod state | `kubectl top` CPU | STALL | Interpretation |
 |-----------|------------------|-------|----------------|
 | Healthy busy | 80% | 0% | Using its allocation, getting work done |
