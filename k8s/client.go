@@ -10,6 +10,7 @@ import (
 	"github.com/vladimirvivien/ktop/internal/psi"
 	appsV1 "k8s.io/api/apps/v1"
 	batchV1 "k8s.io/api/batch/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -59,6 +60,8 @@ type Client struct {
 	metricsClient     *metricsclient.Clientset
 	metricsAvailCount int
 	metricsAPIVersion string
+	draAPIChecked     bool
+	draAPIAvailable   bool
 	refreshTimeout    time.Duration
 	controller        *Controller
 }
@@ -259,6 +262,56 @@ func (k8s *Client) MetricsAPIVersion() string {
 	k8s.metricsAPIVersion = ver
 	k8s.Unlock()
 	return ver
+}
+
+// HasResourceV1API reports whether the cluster advertises resource.k8s.io/v1 (DRA).
+// When discovery is unavailable (such as unit tests with fake clientsets), it
+// returns true so callers fall through to per-resource RBAC/API probes.
+func (k8s *Client) HasResourceV1API() bool {
+	if k8s == nil {
+		return false
+	}
+	k8s.RLock()
+	if k8s.draAPIChecked {
+		avail := k8s.draAPIAvailable
+		k8s.RUnlock()
+		return avail
+	}
+	disco := k8s.discoClient
+	k8s.RUnlock()
+
+	if disco == nil {
+		return true
+	}
+
+	groups, err := disco.ServerGroups()
+	if err != nil || groups == nil {
+		return true
+	}
+
+	avail := false
+	for _, group := range groups.Groups {
+		if group.Name != resourcev1.GroupName {
+			continue
+		}
+		if group.PreferredVersion.Version == "v1" {
+			avail = true
+			break
+		}
+		for _, gv := range group.Versions {
+			if gv.Version == "v1" {
+				avail = true
+				break
+			}
+		}
+		break
+	}
+
+	k8s.Lock()
+	k8s.draAPIChecked = true
+	k8s.draAPIAvailable = avail
+	k8s.Unlock()
+	return avail
 }
 
 func (k8s *Client) Controller() *Controller {

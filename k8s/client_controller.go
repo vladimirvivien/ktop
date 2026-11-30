@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/vladimirvivien/ktop/health"
@@ -15,6 +16,7 @@ import (
 	"github.com/vladimirvivien/ktop/views/model"
 	coreV1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/informers"
 	appsV1Informers "k8s.io/client-go/informers/apps/v1"
@@ -22,6 +24,7 @@ import (
 	coreV1Informers "k8s.io/client-go/informers/core/v1"
 	discoveryV1Informers "k8s.io/client-go/informers/discovery/v1"
 	networkingV1Informers "k8s.io/client-go/informers/networking/v1"
+	resourceV1Informers "k8s.io/client-go/informers/resource/v1"
 	storageV1Informers "k8s.io/client-go/informers/storage/v1"
 	"k8s.io/client-go/tools/cache"
 )
@@ -33,6 +36,7 @@ type RefreshWorkloadsFunc func(ctx context.Context, snap model.WorkloadsSnapshot
 type RefreshEventsFunc func(ctx context.Context, snap model.EventsSnapshot) error
 type RefreshStorageFunc func(ctx context.Context, snap model.StorageSnapshot) error
 type RefreshNetworkFunc func(ctx context.Context, snap model.NetworkSnapshot) error
+type RefreshDevicesFunc func(ctx context.Context, snap model.DevicesSnapshot) error
 
 type Controller struct {
 	client        *Client
@@ -50,6 +54,10 @@ type Controller struct {
 	storageClassInformer  storageV1Informers.StorageClassInformer
 	endpointSliceInformer discoveryV1Informers.EndpointSliceInformer
 	ingressInformer       networkingV1Informers.IngressInformer
+	resourceSliceInformer resourceV1Informers.TypedResourceSliceInformer
+	resourceClaimInformer resourceV1Informers.TypedResourceClaimInformer
+	deviceClassInformer   resourceV1Informers.TypedDeviceClassInformer
+	draAvailable          atomic.Bool
 
 	jobInformer     batchV1Informers.JobInformer
 	cronJobInformer batchV1Informers.CronJobInformer
@@ -70,6 +78,8 @@ type Controller struct {
 	storageNotifyCh      chan struct{}
 	networkRefreshFunc   RefreshNetworkFunc
 	networkNotifyCh      chan struct{}
+	devicesRefreshFunc   RefreshDevicesFunc
+	devicesNotifyCh      chan struct{}
 
 	// API health tracking
 	healthTracker *health.APIHealthTracker
@@ -81,6 +91,7 @@ type Controller struct {
 	eventsStarted    bool
 	storageStarted   bool
 	networkStarted   bool
+	devicesStarted   bool
 
 	nodeMetricsMu         sync.Mutex
 	nodeMetricsSrcGen     uint64
@@ -97,6 +108,7 @@ func newController(client *Client) *Controller {
 		eventsNotifyCh:    make(chan struct{}, 1),
 		storageNotifyCh:   make(chan struct{}, 1),
 		networkNotifyCh:   make(chan struct{}, 1),
+		devicesNotifyCh:   make(chan struct{}, 1),
 	}
 	return ctrl
 }
@@ -177,6 +189,23 @@ func (c *Controller) SetNetworkRefreshFunc(fn RefreshNetworkFunc) *Controller {
 
 	if shouldStart {
 		c.setupNetworkHandler(ctx, fn)
+	}
+	return c
+}
+
+// SetDevicesRefreshFunc registers the callback invoked when device/DRA informers or pods refresh.
+func (c *Controller) SetDevicesRefreshFunc(fn RefreshDevicesFunc) *Controller {
+	c.startMu.Lock()
+	c.devicesRefreshFunc = fn
+	shouldStart := c.started && !c.devicesStarted && fn != nil && c.startCtx != nil
+	if shouldStart {
+		c.devicesStarted = true
+	}
+	ctx := c.startCtx
+	c.startMu.Unlock()
+
+	if shouldStart {
+		c.setupDevicesHandler(ctx, fn)
 	}
 	return c
 }
@@ -333,7 +362,7 @@ func canListResource(ctx context.Context, resource string, listFn func(context.C
 	if err == nil {
 		return true
 	}
-	if apierrors.IsForbidden(err) || apierrors.IsNotFound(err) {
+	if apierrors.IsForbidden(err) || apierrors.IsNotFound(err) || meta.IsNoMatchError(err) {
 		slog.Debug("optional informer disabled due to cluster capability or RBAC", "resource", resource, "error", err)
 		return false
 	}
@@ -381,7 +410,9 @@ func (c *Controller) initInformers(ctx context.Context, resync time.Duration) (i
 	cronJobHasSynced := c.cronJobInformer.Informer().HasSynced
 
 	var allowSC, allowSvc, allowEPS, allowIng bool
+	var allowSlices, allowClaims, allowClasses bool
 	if c.client != nil && c.client.kubeClient != nil {
+		probeDRA := c.client.HasResourceV1API()
 		var wg sync.WaitGroup
 		wg.Add(4)
 		go func() {
@@ -412,6 +443,30 @@ func (c *Controller) initInformers(ctx context.Context, resync time.Duration) (i
 				return err
 			})
 		}()
+		if probeDRA {
+			wg.Add(3)
+			go func() {
+				defer wg.Done()
+				allowSlices = canListResource(ctx, "resourceslices", func(pctx context.Context) error {
+					_, err := c.client.kubeClient.ResourceV1().ResourceSlices().List(pctx, metav1.ListOptions{Limit: 1})
+					return err
+				})
+			}()
+			go func() {
+				defer wg.Done()
+				allowClaims = canListResource(ctx, "resourceclaims", func(pctx context.Context) error {
+					_, err := c.client.kubeClient.ResourceV1().ResourceClaims(c.client.namespace).List(pctx, metav1.ListOptions{Limit: 1})
+					return err
+				})
+			}()
+			go func() {
+				defer wg.Done()
+				allowClasses = canListResource(ctx, "deviceclasses", func(pctx context.Context) error {
+					_, err := c.client.kubeClient.ResourceV1().DeviceClasses().List(pctx, metav1.ListOptions{Limit: 1})
+					return err
+				})
+			}()
+		}
 		wg.Wait()
 	}
 
@@ -432,6 +487,20 @@ func (c *Controller) initInformers(ctx context.Context, resync time.Duration) (i
 		c.ingressInformer = factory.Networking().V1().Ingresses()
 		optionalSynced = append(optionalSynced, c.ingressInformer.Informer().HasSynced)
 	}
+	resInformers := factory.Resource().V1()
+	if allowSlices {
+		c.resourceSliceInformer = resInformers.ResourceSlices()
+		optionalSynced = append(optionalSynced, c.resourceSliceInformer.Informer().HasSynced)
+	}
+	if allowClaims {
+		c.resourceClaimInformer = resInformers.ResourceClaims()
+		optionalSynced = append(optionalSynced, c.resourceClaimInformer.Informer().HasSynced)
+	}
+	if allowClasses {
+		c.deviceClassInformer = resInformers.DeviceClasses()
+		optionalSynced = append(optionalSynced, c.deviceClassInformer.Informer().HasSynced)
+	}
+	c.draAvailable.Store(allowSlices || allowClaims || allowClasses)
 
 	if c.client.namespace == AllNamespaces {
 		coreSynced := []cache.InformerSynced{namespaceHasSynced, nodeHasSynced, podHasSynced}
@@ -504,6 +573,7 @@ func (c *Controller) Start(ctx context.Context, resync time.Duration) error {
 		c.notifyEventsChanged()
 		c.notifyStorageChanged()
 		c.notifyNetworkChanged()
+		c.notifyDevicesChanged()
 	}()
 
 	c.setupSummaryHandler(ctx, c.summaryRefreshFunc)
@@ -531,6 +601,11 @@ func (c *Controller) Start(ctx context.Context, resync time.Duration) error {
 	if startNW {
 		c.networkStarted = true
 	}
+	devFn := c.devicesRefreshFunc
+	startDEV := !c.devicesStarted && devFn != nil
+	if startDEV {
+		c.devicesStarted = true
+	}
 	c.startMu.Unlock()
 	if startWL {
 		c.setupWorkloadsHandler(ctx, wlFn)
@@ -543,6 +618,9 @@ func (c *Controller) Start(ctx context.Context, resync time.Duration) error {
 	}
 	if startNW {
 		c.setupNetworkHandler(ctx, nwFn)
+	}
+	if startDEV {
+		c.setupDevicesHandler(ctx, devFn)
 	}
 
 	// Wire up reconnect callback to trigger immediate health check when user presses Retry
