@@ -303,7 +303,7 @@ func (p *Page) Layout(_ any) {
 
 	p.pvcs = newStorageTable(p.app, storageTableConfig[model.PVCModel]{
 		title:     "PersistentVolumeClaims",
-		icon:      ui.Icons.Package,
+		icon:      ui.Icons.FileCabinet,
 		columns:   []string{"NS", "NAME", "STATUS", "CAPACITY", "USED", "FILL%", "INODES%", "CLASS", "VOLUME", "AGE"},
 		expandCol: "NAME",
 		columnToKey: map[string]rune{

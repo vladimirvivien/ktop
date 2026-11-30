@@ -340,6 +340,12 @@ func TestStoragePage_IconAndEqualTableHeights(t *testing.T) {
 
 	ts.Draw(page.GetRootView())
 	text := ts.Text()
+	if !strings.Contains(text, ui.Icons.FileCabinet) {
+		t.Fatalf("expected PersistentVolumeClaims icon %q in Storage page, got:\n%s", ui.Icons.FileCabinet, text)
+	}
+	if strings.Contains(text, ui.Icons.Package) {
+		t.Fatalf("did not expect box icon %q in Storage page, got:\n%s", ui.Icons.Package, text)
+	}
 	if !strings.Contains(text, ui.Icons.Disc) {
 		t.Fatalf("expected PersistentVolumes icon %q in Storage page, got:\n%s", ui.Icons.Disc, text)
 	}
