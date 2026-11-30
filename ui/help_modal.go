@@ -125,7 +125,7 @@ func (m *HelpModal) renderHelpContent(cfg HelpModalConfig) string {
 		(cfg.FocusedPanel == "events" && cfg.CurrentPage == "Events")
 	isHeaderActive := cfg.FocusedPanel == "header"
 	isLogsActive := cfg.FocusedPanel == "logs" || cfg.CurrentPage == "Container Logs"
-	isDetailActive := cfg.CurrentPage == "Node Detail" || cfg.CurrentPage == "Pod Detail" || cfg.CurrentPage == "Workload Detail"
+	isDetailActive := cfg.FocusedPanel == "detail" || cfg.CurrentPage == "Node Detail" || cfg.CurrentPage == "Pod Detail" || cfg.CurrentPage == "Workload Detail"
 
 	// Section 1: Navigation & General
 	b.WriteString(section("GENERAL & NAVIGATION") + "\n")
@@ -138,7 +138,7 @@ func (m *HelpModal) renderHelpContent(cfg HelpModalConfig) string {
 	fmt.Fprintf(&b, "  %s or %s            Previous / next page\n", key("<"), key(">"))
 	fmt.Fprintf(&b, "  %s             Open detail view for selected Node, Pod, Workload, or Event\n", key("Enter"))
 	fmt.Fprintf(&b, "  %s / %s             Copy selected resource name to clipboard\n", key("y"), key("Y"))
-	fmt.Fprintf(&b, "  %s               Expand / restore focused table to full view\n", key("x"))
+	fmt.Fprintf(&b, "  %s               Expand / restore focused table, detail panel, or logs\n", key("x"))
 	fmt.Fprintf(&b, "  %s / %s            Toggle this keyboard shortcuts help modal\n", key("?"), key("F1"))
 	fmt.Fprintf(&b, "  %s               Clear filter / Back to previous view / Double-ESC quit\n\n", key("Esc"))
 
@@ -173,10 +173,11 @@ func (m *HelpModal) renderHelpContent(cfg HelpModalConfig) string {
 		detailHeader = dot() + detailHeader
 	}
 	b.WriteString(detailHeader)
-	fmt.Fprintf(&b, "  %s             Switch sections (Events, Containers, Volumes, Logs)\n", key("Tab"))
-	fmt.Fprintf(&b, "  %s               Container spec view / Stream logs toggle\n", key("s"))
-	fmt.Fprintf(&b, "  %s Toggle time   %s Wrap logs   %s More logs   %s Expand\n", key("t"), key("w"), key("m"), key("x"))
-	fmt.Fprintf(&b, "  %s / %s       Jump to oldest / newest log line\n", key("g"), key("G"))
+	fmt.Fprintf(&b, "  %s             Switch between detail panel and child table or logs\n", key("Tab"))
+	fmt.Fprintf(&b, "  %s (%s)       Switch detail column; %s (%s) scroll active column\n", key("←/→"), key("h/l"), key("↑/↓"), key("j/k"))
+	fmt.Fprintf(&b, "  %s / %s       Open object YAML or container spec (%s on Container)\n", key("Enter"), key("v"), key("s"))
+	fmt.Fprintf(&b, "  %s               Expand / restore focused detail panel, table, or logs\n", key("x"))
+	fmt.Fprintf(&b, "  %s Stream logs   %s Time   %s Wrap   %s More lines   %s Top/bottom\n", key("s"), key("t"), key("w"), key("m"), key("g/G"))
 
 	return b.String()
 }

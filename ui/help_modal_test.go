@@ -57,6 +57,20 @@ func TestHelpModal_RenderAndContext(t *testing.T) {
 			expectBadges:  []string{"(Active: Namespace Header)"},
 			expectContent: []string{"Keys 1-3", "Switch page (Overview, Workloads, Events)", "< or >", "Previous / next page"},
 		},
+		{
+			name: "detail columns and expand shortcuts listed",
+			cfg: HelpModalConfig{
+				CurrentPage:  "Node Detail",
+				FocusedPanel: "detail",
+			},
+			expectBadges: []string{"(Active: Node Detail)"},
+			expectContent: []string{
+				"Expand / restore focused table, detail panel, or logs",
+				"Switch detail column",
+				"Open object YAML or container spec",
+				"Stream logs",
+			},
+		},
 	}
 
 	for _, tt := range tests {
@@ -145,6 +159,41 @@ func TestHelpModal_HandleInput(t *testing.T) {
 				}
 				if res == nil {
 					t.Errorf("expected unhandled event to pass through, got nil")
+				}
+			}
+		})
+	}
+}
+
+func TestHelpModal_DarkAndMonochromeThemes(t *testing.T) {
+	t.Cleanup(func() {
+		_, _ = ResolveAndApplyTheme("dark", "truecolor")
+	})
+
+	for _, tc := range []struct {
+		theme string
+		mode  string
+	}{
+		{theme: "dark", mode: "truecolor"},
+		{theme: "monochrome", mode: "none"},
+	} {
+		t.Run(tc.theme, func(t *testing.T) {
+			if _, err := ResolveAndApplyTheme(tc.theme, tc.mode); err != nil {
+				t.Fatalf("ResolveAndApplyTheme(%q, %q) failed: %v", tc.theme, tc.mode, err)
+			}
+			modal := NewHelpModal(HelpModalConfig{
+				CurrentPage:  "Node Detail",
+				FocusedPanel: "detail",
+			})
+			text := modal.textView.GetText(true)
+			for _, want := range []string{
+				"(Active: Node Detail)",
+				"Expand / restore focused detail panel, table, or logs",
+				"Switch detail column",
+				"Open object YAML or container spec",
+			} {
+				if !strings.Contains(text, want) {
+					t.Fatalf("expected %q in %s theme help modal, got:\n%s", want, tc.theme, text)
 				}
 			}
 		})
