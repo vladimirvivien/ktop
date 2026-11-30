@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 340" role="img" aria-label="Architecture diagram of ktop Metrics Server fallback pipeline and graceful degradation behavior">
+  <defs>
+    <marker id="arrow-ms" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 1 1 L 9 5 L 1 9 z" fill="#22d3ee"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: "Menlo", "Monaco", "SFMono-Regular", monospace; }
+      .title { fill: #f8fafc; font-size: 16px; font-weight: 700; }
+      .sub { fill: #94a3b8; font-size: 12px; }
+      .box-title { fill: #f1f5f9; font-size: 12.5px; font-weight: 700; }
+      .item { fill: #cbd5e1; font-size: 11px; }
+      .muted { fill: #94a3b8; font-size: 10.5px; }
+      .pill { fill: #7dd3fc; font-size: 9px; font-weight: 700; font-family: "Menlo", "Monaco", monospace; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="920" height="340" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+  <text x="28" y="34" class="title">Metrics Server Pipeline &amp; Graceful Degradation</text>
+  <text x="28" y="54" class="sub">Lightweight CPU and memory aggregation when direct kubelet proxy access is unavailable or disabled</text>
+
+  <!-- 4 Pipeline Steps -->
+  <rect x="28" y="78" width="166" height="106" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1.4"/>
+  <text x="42" y="102" class="box-title">Worker Nodes</text>
+  <text x="42" y="122" class="muted mono">Kubelet cAdvisor</text>
+  <text x="42" y="142" class="item">Raw node &amp; container</text>
+  <text x="42" y="158" class="item">CPU / memory counters</text>
+
+  <path d="M 194 131 L 230 131" fill="none" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#arrow-ms)"/>
+
+  <rect x="232" y="78" width="176" height="106" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1.4"/>
+  <text x="246" y="102" class="box-title">Metrics Server Pod</text>
+  <text x="246" y="122" class="muted mono">In-cluster aggregator</text>
+  <text x="246" y="142" class="item">Scrapes all nodes every</text>
+  <text x="246" y="158" class="item">15–60s into memory</text>
+
+  <path d="M 408 131 L 446 131" fill="none" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#arrow-ms)"/>
+
+  <rect x="448" y="78" width="202" height="106" rx="8" fill="#1e293b" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="462" y="102" class="box-title">Kubernetes API Server</text>
+  <text x="462" y="122" class="muted mono">metrics.k8s.io/v1 (GA)</text>
+  <text x="462" y="142" class="item">Automatic v1beta1 fallback</text>
+  <text x="462" y="158" class="item">RBAC: get/list metrics.k8s.io</text>
+
+  <path d="M 650 131 L 686 131" fill="none" stroke="#22d3ee" stroke-width="1.8" marker-end="url(#arrow-ms)"/>
+
+  <rect x="688" y="78" width="204" height="106" rx="8" fill="#172033" stroke="#22d3ee" stroke-width="1.8"/>
+  <text x="700" y="102" class="box-title">ktop Client</text>
+  <text x="700" y="122" class="pill" font-size="9.2">--metrics-source metrics-server</text>
+  <text x="700" y="142" class="item">Populates Summary, Node,</text>
+  <text x="700" y="158" class="item">Pod &amp; Workload CPU/Mem</text>
+
+  <!-- Graceful Degradation Section -->
+  <rect x="28" y="206" width="864" height="108" rx="8" fill="#1e293b" stroke="#334155" stroke-width="1.4"/>
+  <text x="44" y="229" class="box-title">Graceful Tab Behavior Across Telemetry Modes</text>
+
+  <circle cx="50" cy="252" r="5" fill="#34d399"/>
+  <text x="64" y="256" class="box-title">Provided by Metrics Server</text>
+  <text x="64" y="275" class="item">• Node &amp; Pod CPU/Memory usage</text>
+  <text x="64" y="292" class="item">• Cluster gauges &amp; Workload totals</text>
+
+  <circle cx="326" cy="252" r="5" fill="#f59e0b"/>
+  <text x="340" y="256" class="box-title">Degraded Gracefully (Prom-only)</text>
+  <text x="340" y="275" class="item">• PSI stall %, CPU throttle, Net RX/TX</text>
+  <text x="340" y="292" class="item">• Disk I/O &amp; PVC fill show "unavailable"</text>
+
+  <circle cx="614" cy="252" r="5" fill="#818cf8"/>
+  <text x="628" y="256" class="box-title">Always Active (none Source)</text>
+  <text x="628" y="275" class="item">• All 5 tabs [1]–[5], Requests/Limits</text>
+  <text x="628" y="292" class="item">• Events, Conditions, Logs &amp; YAML</text>
+</svg>

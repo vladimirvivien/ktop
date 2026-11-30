@@ -1,0 +1,71 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 320" role="img" aria-label="Comparison showing two Kubernetes nodes both at 68% CPU utilization where Node A has 0.8% PSI stall and Node B suffers 28.4% PSI contention">
+  <defs>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+      .mono { font-family: "Menlo", "Monaco", "SFMono-Regular", monospace; }
+      .title { fill: #f8fafc; font-size: 16px; font-weight: 700; }
+      .sub { fill: #94a3b8; font-size: 12px; }
+      .box-title { fill: #f1f5f9; font-size: 13px; font-weight: 700; }
+      .item { fill: #cbd5e1; font-size: 11px; }
+      .muted { fill: #94a3b8; font-size: 10.5px; }
+      .ok { fill: #34d399; font-size: 11px; font-weight: 700; }
+      .crit { fill: #f87171; font-size: 11px; font-weight: 700; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="920" height="320" rx="12" fill="#0f172a" stroke="#334155" stroke-width="1.5"/>
+  <text x="28" y="34" class="title">Why PSI Reveals Contention That CPU% Hides</text>
+  <text x="28" y="54" class="sub">Both nodes report identical 68% CPU utilization, yet PSI distinguishes smooth scheduling from runnable queue stalls</text>
+
+  <!-- Node A Card -->
+  <rect x="28" y="74" width="420" height="176" rx="8" fill="#1e293b" stroke="#34d399" stroke-width="1.6"/>
+  <text x="46" y="99" class="box-title">worker-01 — Healthy Headroom</text>
+  <rect x="336" y="83" width="96" height="22" rx="4" fill="#064e3b" stroke="#34d399" stroke-width="1"/>
+  <text x="384" y="98" text-anchor="middle" class="ok mono">PSI 0.8%</text>
+
+  <text x="46" y="130" class="item">CPU Usage</text>
+  <rect x="130" y="118" width="240" height="14" rx="3" fill="#0f172a" stroke="#334155"/>
+  <rect x="130" y="118" width="163" height="14" rx="3" fill="#22d3ee"/>
+  <text x="382" y="130" class="item mono">68%</text>
+
+  <text x="46" y="158" class="item">PSI CPU some</text>
+  <rect x="130" y="146" width="240" height="14" rx="3" fill="#0f172a" stroke="#334155"/>
+  <rect x="130" y="146" width="6" height="14" rx="2" fill="#34d399"/>
+  <text x="382" y="158" class="ok mono">0.8%</text>
+
+  <text x="46" y="186" class="muted">Timeline: runnable tasks acquire CPU cores immediately</text>
+  <rect x="46" y="198" width="90" height="22" rx="4" fill="#065f46"/><text x="91" y="213" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="600">RUNNING</text>
+  <rect x="142" y="198" width="90" height="22" rx="4" fill="#065f46"/><text x="187" y="213" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="600">RUNNING</text>
+  <rect x="238" y="198" width="90" height="22" rx="4" fill="#065f46"/><text x="283" y="213" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="600">RUNNING</text>
+  <rect x="334" y="198" width="96" height="22" rx="4" fill="#0f172a" stroke="#334155"/><text x="382" y="213" text-anchor="middle" class="muted">IDLE</text>
+
+  <!-- Node B Card -->
+  <rect x="472" y="74" width="420" height="176" rx="8" fill="#1e293b" stroke="#f87171" stroke-width="1.6"/>
+  <text x="490" y="99" class="box-title">worker-02 — Severe Queue Contention</text>
+  <rect x="780" y="83" width="96" height="22" rx="4" fill="#450a0a" stroke="#f87171" stroke-width="1"/>
+  <text x="828" y="98" text-anchor="middle" class="crit mono">PSI 28.4%</text>
+
+  <text x="490" y="130" class="item">CPU Usage</text>
+  <rect x="574" y="118" width="240" height="14" rx="3" fill="#0f172a" stroke="#334155"/>
+  <rect x="574" y="118" width="163" height="14" rx="3" fill="#22d3ee"/>
+  <text x="826" y="130" class="item mono">68%</text>
+
+  <text x="490" y="158" class="item">PSI CPU some</text>
+  <rect x="574" y="146" width="240" height="14" rx="3" fill="#0f172a" stroke="#334155"/>
+  <rect x="574" y="146" width="68" height="14" rx="3" fill="#f87171"/>
+  <text x="826" y="158" class="crit mono">28.4%</text>
+
+  <text x="490" y="186" class="muted">Timeline: runnable bursts stall behind CFS quota or siblings</text>
+  <rect x="490" y="198" width="84" height="22" rx="4" fill="#065f46"/><text x="532" y="213" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="600">RUNNING</text>
+  <rect x="580" y="198" width="62" height="22" rx="4" fill="#7f1d1d" stroke="#f87171"/><text x="611" y="213" text-anchor="middle" fill="#fecaca" font-size="10" font-weight="700">STALLED</text>
+  <rect x="648" y="198" width="84" height="22" rx="4" fill="#065f46"/><text x="690" y="213" text-anchor="middle" fill="#a7f3d0" font-size="10" font-weight="600">RUNNING</text>
+  <rect x="738" y="198" width="136" height="22" rx="4" fill="#7f1d1d" stroke="#f87171"/><text x="806" y="213" text-anchor="middle" fill="#fecaca" font-size="10" font-weight="700">RUN-QUEUE WAIT</text>
+
+  <!-- Threshold Legend -->
+  <rect x="28" y="264" width="864" height="38" rx="7" fill="#1e293b" stroke="#334155" stroke-width="1.2"/>
+  <text x="44" y="287" class="muted">ktop PSI thresholds:</text>
+  <circle cx="192" cy="283" r="5" fill="#34d399"/><text x="204" y="287" class="item">&lt; 2% Normal</text>
+  <circle cx="348" cy="283" r="5" fill="#eab308"/><text x="360" y="287" class="item">2–10% Mild contention</text>
+  <circle cx="548" cy="283" r="5" fill="#f97316"/><text x="560" y="287" class="item">10–25% Elevated stalls</text>
+  <circle cx="748" cy="283" r="5" fill="#f87171"/><text x="760" y="287" class="item">&gt;= 25% Severe</text>
+</svg>
