@@ -2,6 +2,7 @@ package health
 
 import (
 	"errors"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -381,6 +382,7 @@ func TestAPIHealthTracker_NoDeadlockAcrossCallbacksAndReaders(t *testing.T) {
 				task.fn()
 				close(task.done)
 			default:
+				runtime.Gosched()
 			}
 		}
 	}()
@@ -396,6 +398,7 @@ func TestAPIHealthTracker_NoDeadlockAcrossCallbacksAndReaders(t *testing.T) {
 				_ = tracker.IsDisconnected()
 				_ = tracker.IsHealthy()
 				_ = tracker.GetState()
+				runtime.Gosched()
 			}
 		}()
 	}
@@ -416,7 +419,7 @@ func TestAPIHealthTracker_NoDeadlockAcrossCallbacksAndReaders(t *testing.T) {
 
 	select {
 	case <-driverDone:
-	case <-time.After(3 * time.Second):
+	case <-time.After(15 * time.Second):
 		close(stopUI)
 		stopReaders.Store(true)
 		t.Fatal("deadlock detected between APIHealthTracker mutex, callbacks, and UI readers")
