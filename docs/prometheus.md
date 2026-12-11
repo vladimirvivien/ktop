@@ -53,7 +53,7 @@ The API server proxies requests per node to:
 |-----------|-----------------|------------------|
 | `kubelet` | `/metrics`, `/metrics/slis`, `/metrics/probes` | Node CPU, memory, pod counts, volume stats, control-plane SLIs, probe status |
 | `cadvisor` | `/metrics/cadvisor` | Container CPU, memory, PSI pressure stalls, CFS throttling, network I/O, disk I/O |
-| `kube-state-metrics` | Cluster service (`--ksm auto`) | Deployment/StatefulSet/DaemonSet/Job replicas, HPA limits, storage bindings |
+| `kube-state-metrics` | Cluster service (`--ksm auto`) | Deployment/StatefulSet/DaemonSet/Job replicas, HPA limits, storage bindings, DRA claim associations |
 
 ## Metrics Collected
 

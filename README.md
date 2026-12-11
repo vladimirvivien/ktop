@@ -12,8 +12,9 @@ Following the tradition of Unix/Linux `top` tools, `ktop` is a tool that display
 
 ## Features
 
-* **Six-Tab Cluster Workspace** - Switch directly across `[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, `[5] Events`, and `[6] Devices` with `:page` jump bar and shared telemetry
-* **Interactive Table Controls** - Sort columns, filter live rows (`/`), customize visible columns (`c`), expand any panel full-screen (`x`), and keep selection memory across focus shifts
+* **Six-Tab Cluster Workspace** - Switch directly across `[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, `[5] Events`, and `[6] Devices` with `1–6`, `<` / `>`, or `--page` and shared telemetry
+* **Accelerators & DRA (`[6] Devices`)** - Monitor node extended-resource accelerators (`nvidia.com/gpu`, `amd.com/gpu`, `google.com/tpu`), Kubernetes Dynamic Resource Allocation (`resource.k8s.io/v1` `ResourceSlices`, `ResourceClaims`, `DeviceClasses`), and `kube-state-metrics` fallback claims
+* **Interactive Table Controls** - Sort columns, filter live rows (`/`), customize visible columns (`=`), expand any panel full-screen (`x`), and keep selection memory across focus shifts
 * **Expandable 3-Column Detail Cards & Modal Overlays** - Inspect Pod details and syntax-highlighted YAML in floating overlays with dimmed background scrims, and navigate uniform 3-column System, Pod, and Container cards with `←/→ (h/l)` and `[x]`
 * **Pressure Stall Information (PSI) & CFS Throttling** - Cluster summary and node/pod stall percentages for CPU, memory, and I/O contention alongside container throttling rates
 * **Direct Prometheus, KSM & SLI Scraping** - Collects kubelet, cAdvisor, `/metrics/slis`, `/metrics/probes`, and auto-discovered `kube-state-metrics` with consistent cluster RX/TX rates across Overview and Network tabs

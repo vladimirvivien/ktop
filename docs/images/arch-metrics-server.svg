@@ -66,6 +66,6 @@
 
   <circle cx="614" cy="252" r="5" fill="#818cf8"/>
   <text x="628" y="256" class="box-title">Always Active (none Source)</text>
-  <text x="628" y="275" class="item">• All 5 tabs [1]–[5], Requests/Limits</text>
+  <text x="628" y="275" class="item">• All 6 tabs [1]–[6], Requests/Limits</text>
   <text x="628" y="292" class="item">• Events, Conditions, Logs &amp; YAML</text>
 </svg>

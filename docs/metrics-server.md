@@ -128,7 +128,7 @@ kubectl auth can-i list nodes.metrics.k8s.io
 
 ## Graceful Degradation & Fallback
 
-Every tab (`[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, and `[5] Events`) remains functional regardless of telemetry source. When `--metrics-source` is omitted, `ktop`:
+Every tab (`[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, `[5] Events`, and `[6] Devices`) remains functional regardless of telemetry source. When `--metrics-source` is omitted, `ktop`:
 
 1. Attempts direct Prometheus scraping via kubelet proxies first.
 2. Falls back to Metrics Server (`metrics.k8s.io/v1`, then `v1beta1`) if direct node proxy RBAC is unavailable.

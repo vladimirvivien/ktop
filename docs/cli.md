@@ -42,7 +42,7 @@ ktop uses your kubeconfig file (from `$KUBECONFIG` or `~/.kube/config`) to conne
 | `kubelet` | Node metrics (CPU, memory, pod counts, PSI pressure, `/metrics/slis`, `/metrics/probes`) |
 | `cadvisor` | Container metrics (CPU, memory, throttling, network I/O, disk I/O, volume stats) |
 
-In addition to kubelet components, `ktop` auto-discovers `kube-state-metrics` (`--ksm auto`) for workload rollout, HPA limit, and persistent volume telemetry.
+In addition to kubelet components, `ktop` auto-discovers `kube-state-metrics` (`--ksm auto`) for workload rollout, HPA limit, persistent volume, and DRA claim association telemetry.
 
 ## Display Options Flags
 
@@ -153,6 +153,9 @@ ktop --context staging --namespace default
 
 # Initial table sorting
 ktop --sort-pods=-Memory --sort-nodes=+Name
+
+# Launch directly on the Devices tab
+ktop --page devices
 ```
 
 ### Metrics Source Selection

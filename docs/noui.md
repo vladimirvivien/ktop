@@ -97,6 +97,9 @@ ktop --noui --quiet | jq -r '
 ktop --noui --quiet | jq '
   [.nodes[] | select(.status != "Ready" or ((.pressures // []) | length > 0)) | {name, status, pressures}]
 '
+
+# Inspect cluster hardware accelerators and DRA device claims
+ktop --noui --quiet | jq '.devices | {summary, pools, consumers}'
 ```
 
 ## Output Schema Reference (`v0.7.1` Stable)
@@ -110,7 +113,7 @@ In `-o json` mode (the default), `ktop` buffers snapshots across the collection 
 ```json
 {
   "metadata": {
-    "ktop_version": "v0.8.0",
+    "ktop_version": "v0.8.1",
     "collection_start": "2026-11-15T12:00:00Z",
     "collection_end": "2026-11-15T12:00:30Z",
     "duration_seconds": 30.012,

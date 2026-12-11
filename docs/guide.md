@@ -131,7 +131,7 @@ This is the most compatible option for managed Kubernetes services.
 
 `ktop` organizes cluster inspection into six primary tabs (`[1]`–`[6]`), paired with in-place drill-down pages and elevated `ModalBox` overlays:
 
-![ktop v0.8.0 Navigation Map](images/arch-navigation-map.svg)
+![ktop v0.8.1 Navigation Map](images/arch-navigation-map.svg)
 
 Switch top-level tabs at any time using `1`–`6` or `<` / `>`. Launch directly onto a specific page with `--page=overview`, `--page=workloads`, `--page=storage`, `--page=network`, `--page=events`, `--page=devices`, or `ui.default_page` in `~/.ktop/config.yaml`.
 
@@ -141,13 +141,13 @@ Switch top-level tabs at any time using `1`–`6` or `<` / `>`. Launch directly 
 |-----|--------|
 | **1–6 / &lt; / &gt;** | Switch between `[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, `[5] Events`, and `[6] Devices` |
 | **Tab / Shift+Tab** | Cycle focus between header, tables, and detail sections (restores any expanded panel first) |
-| **Enter** | Drill down into the selected Node, Pod, Workload, Container, or Event |
+| **Enter** | Drill down into the selected Node, Pod, Workload, Container, Event, or Device Claim |
 | **v** | Inspect full resource YAML inside a floating scrollable modal (`y` copies YAML to clipboard) |
 | **← / → (h / l)** | Switch columns on 3-column detail cards (`System Detail`, `Pod Detail`, `Container Detail`) |
 | **↑ / ↓ (j / k)** | Navigate table rows, modal lists, or scroll within the active detail column |
 | **x** | Expand or restore any focused table, detail card, or container log view to full workspace height |
 | **? / F1** | Toggle the context-sensitive keyboard shortcuts modal |
-| **y / Y** | Copy selected resource name (or YAML / event details inside overlays) to clipboard |
+| **y / Y** | Copy selected resource name, YAML, or event summary to clipboard |
 | **=** | Open column customization dialog to toggle visible columns |
 | **/** | Filter focused table rows by text (or filter namespace when Header is focused) |
 | **ESC** | Close modal, clear filter, restore expanded panel, return to previous view, or double-ESC quit |
@@ -214,6 +214,8 @@ Devices surfaces GPU, TPU, and other hardware accelerators alongside Dynamic Res
 
 - **Device Pools & Slices** combines cluster extended device resources on Nodes (`nvidia.com/gpu`, `amd.com/gpu`, `google.com/tpu`, `deviceclass.resource.kubernetes.io/*`) with highest-generation DRA `ResourceSlice` pools (`resource.k8s.io/v1`), showing allocated vs. total capacity, tainted device counts, and pool status.
 - **Claims & Accelerator Pods** correlates DRA `ResourceClaim` objects (binding state, `DeviceClass`, driver, assigned devices, and `NetworkData` endpoints), extended-resource requesting Pods, and `kube-state-metrics` `kube_pod_resourceclaim_info` fallback entries when direct DRA API access is unavailable.
+
+On CPU-only clusters without DRA, the panels display header-only tables alongside an explanatory status message. Active namespace filters scope the claims and accelerator pods table while preserving cluster-wide device pool visibility.
 
 **Controls:**
 - `Enter` — Drill down to the consuming Pod's Detail view (or inspect Node, `ResourceSlice`, or `ResourceClaim` YAML when no cached Pod applies)
@@ -285,3 +287,4 @@ ktop requires at least 31 rows. Resize your terminal or use a larger font.
 Ensure your kubeconfig user has access to nodes, pods, events, and metrics resources. Common minimum permissions:
 - `get`, `list`, `watch` on `nodes`, `pods`, `events`
 - `get` on `nodes/proxy` (for prometheus mode)
+- Optional (`[6] Devices` DRA v1): `get`, `list`, `watch` on `resourceslices`, `resourceclaims`, `deviceclasses` in `resource.k8s.io`
