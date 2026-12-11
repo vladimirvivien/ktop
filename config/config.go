@@ -258,6 +258,7 @@ var ValidPages = map[string]string{
 	"events":    "events",
 	"storage":   "storage",
 	"network":   "network",
+	"devices":   "devices",
 }
 
 // ValidKSMModes lists valid kube-state-metrics enrichment mode values.
@@ -289,7 +290,7 @@ func NormalizeColorMode(mode string) (string, error) {
 
 // NormalizePage validates and canonicalizes a top-level TUI page identifier.
 func NormalizePage(page string) (string, error) {
-	return normalizeOption(page, "overview", "page", ValidPages, "overview, workloads, storage, network, events")
+	return normalizeOption(page, "overview", "page", ValidPages, "overview, workloads, storage, network, events, devices")
 }
 
 // NormalizeKSMMode validates and canonicalizes the kube-state-metrics enrichment mode.

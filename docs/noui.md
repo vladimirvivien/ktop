@@ -188,6 +188,27 @@ In `-o json` mode (the default), `ktop` buffers snapshots across the collection 
     "ingresses": [],
     "node_network": []
   },
+  "devices": {
+    "summary": {
+      "accelerators_allocated": 2,
+      "accelerators_total": 4,
+      "extended_allocated": 2,
+      "extended_total": 4,
+      "dra_slices": 1,
+      "dra_devices_total": 2,
+      "dra_devices_allocated": 1,
+      "tainted_devices": 0,
+      "claims_bound": 1,
+      "claims_pending": 0,
+      "claims_total": 1,
+      "accelerator_pods": 1,
+      "device_classes": 1,
+      "dra_available": true
+    },
+    "pools": [],
+    "consumers": [],
+    "device_classes": []
+  },
   "samples": []
 }
 ```
@@ -204,13 +225,14 @@ In `-o json` mode (the default), `ktop` buffers snapshots across the collection 
 | `events` | When available | Recent cluster or namespace-scoped Kubernetes Events with summary totals (`total`, `warning_count`, `normal_count`, `top_reason`) and bounded `items` list |
 | `storage` | When available | Cluster `pvcs` (with kubelet fill% and inode% stats when Prometheus is active), `pvs`, `storage_classes`, and storage summary counts |
 | `network` | When available | Cluster `services` (with EndpointSlice readiness counts and `has_endpoint_alert`), `ingresses`, per-node `node_network` drop/error rates, and network summary totals |
+| `devices` | When available | Node extended-resource accelerator pools, highest-generation DRA `ResourceSlice` pools, `ResourceClaim`/KSM/Pod `consumers`, `device_classes`, and accelerator summary counts |
 | `governance` | When KSM available | Auto-discovered `kube-state-metrics` governance state (`hpas`, `pdbs`, `resource_quotas`, `cronjobs`); omitted when KSM is absent or `--ksm=off` |
 | `slis` | When SLIs/probes available | Built-in Kubernetes `/metrics/slis` component healthcheck status (`apiserver`, `kubelet`) and `/metrics/probes` availability |
-| `samples` | Windowed runs (`-d > 0`) | Ordered array of per-interval snapshot objects (`timestamp`, `cluster`, `summary`, `nodes`, `pods`, `workloads`, `events`, `storage`, `network`, `governance`, `slis`); omitted in single-shot mode |
+| `samples` | Windowed runs (`-d > 0`) | Ordered array of per-interval snapshot objects (`timestamp`, `cluster`, `summary`, `nodes`, `pods`, `workloads`, `events`, `storage`, `network`, `devices`, `governance`, `slis`); omitted in single-shot mode |
 
 ### Streaming Lines (`-o jsonl`)
 
-In `jsonl` mode, `ktop` emits each `samples` element immediately as one self-contained, single-line JSON object flushed to `stdout` at every `--interval` tick. Each line includes `timestamp`, `cluster`, `summary`, `nodes`, and `pods`, along with collected section snapshots (`workloads`, `events`, `storage`, `network`, `governance`, and `slis`) when present.
+In `jsonl` mode, `ktop` emits each `samples` element immediately as one self-contained, single-line JSON object flushed to `stdout` at every `--interval` tick. Each line includes `timestamp`, `cluster`, `summary`, `nodes`, and `pods`, along with collected section snapshots (`workloads`, `events`, `storage`, `network`, `devices`, `governance`, and `slis`) when present.
 
 ## Operational Exit Codes
 

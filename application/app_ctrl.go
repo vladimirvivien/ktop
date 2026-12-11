@@ -1370,6 +1370,12 @@ func (app *Application) updateFooterContext() {
 				PageCount:    pageCount,
 				Expanded:     expanded,
 			}
+		case PageDevices:
+			ctx = ui.DevicesContext{
+				FocusedPanel: app.getFocusedPanelName(),
+				PageCount:    pageCount,
+				Expanded:     expanded,
+			}
 		default:
 			ctx = ui.PageContext{
 				FocusedPanel: app.getFocusedPanelName(),

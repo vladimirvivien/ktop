@@ -122,6 +122,8 @@ func (m *HelpModal) renderHelpContent(cfg HelpModalConfig) string {
 		cfg.FocusedPanel == "pvs" ||
 		cfg.FocusedPanel == "services" ||
 		cfg.FocusedPanel == "ingresses" ||
+		cfg.FocusedPanel == "devices" ||
+		cfg.FocusedPanel == "claims" ||
 		(cfg.FocusedPanel == "events" && cfg.CurrentPage == "Events")
 	isHeaderActive := cfg.FocusedPanel == "header"
 	isLogsActive := cfg.FocusedPanel == "logs" || cfg.CurrentPage == "Container Logs"

@@ -12,7 +12,7 @@ Following the tradition of Unix/Linux `top` tools, `ktop` is a tool that display
 
 ## Features
 
-* **Five-Tab Cluster Workspace** - Switch directly across `[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, and `[5] Events` with `:page` jump bar and shared telemetry
+* **Six-Tab Cluster Workspace** - Switch directly across `[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, `[5] Events`, and `[6] Devices` with `:page` jump bar and shared telemetry
 * **Interactive Table Controls** - Sort columns, filter live rows (`/`), customize visible columns (`c`), expand any panel full-screen (`x`), and keep selection memory across focus shifts
 * **Expandable 3-Column Detail Cards & Modal Overlays** - Inspect Pod details and syntax-highlighted YAML in floating overlays with dimmed background scrims, and navigate uniform 3-column System, Pod, and Container cards with `←/→ (h/l)` and `[x]`
 * **Pressure Stall Information (PSI) & CFS Throttling** - Cluster summary and node/pod stall percentages for CPU, memory, and I/O contention alongside container throttling rates
@@ -67,6 +67,7 @@ ktop --context my-cluster
 ktop --namespace production
 ktop --page workloads
 ktop --page network
+ktop --page devices
 
 # Start with custom initial table sort orders and theme
 ktop --sort-pods=-Memory --sort-nodes=+Name --theme dark

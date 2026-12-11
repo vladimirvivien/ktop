@@ -55,7 +55,7 @@ In addition to kubelet components, `ktop` auto-discovers `kube-state-metrics` (`
 | `--sort-pods` | Initial sort column and order for pods (e.g. `-Memory`, `+CPU`) |
 | `--theme` | UI color theme: `auto` (default), `dark`, `light`, `ansi`, or `monochrome` |
 | `--color-mode` | Terminal color depth override: `auto` (default), `truecolor`, `256`, `16`, or `none` |
-| `--page` | Initial TUI page to display: `overview` (default), `workloads`, `storage`, `network`, or `events` |
+| `--page` | Initial TUI page to display: `overview` (default), `workloads`, `storage`, `network`, `events`, or `devices` |
 
 ## Non-Interactive (`--noui`) Flags
 

@@ -10,6 +10,7 @@ import (
 	"github.com/vladimirvivien/ktop/k8s"
 	"github.com/vladimirvivien/ktop/metrics"
 	"github.com/vladimirvivien/ktop/ui"
+	"github.com/vladimirvivien/ktop/views/devices"
 	"github.com/vladimirvivien/ktop/views/events"
 	"github.com/vladimirvivien/ktop/views/network"
 	"github.com/vladimirvivien/ktop/views/overview"
@@ -97,6 +98,15 @@ func NewRunner(ctx context.Context, k8sC *k8s.Client, metricsSource metrics.Metr
 		RootType:   application.PageEvents,
 		Panel:      eventsPage,
 		ChildNames: []string{"events"},
+	})
+	devicesPage := devices.New(app, "Devices")
+	app.RegisterPage(application.PageDescriptor{
+		ID:         "devices",
+		Title:      "Devices",
+		Key:        '6',
+		RootType:   application.PageDevices,
+		Panel:      devicesPage,
+		ChildNames: []string{"devices", "claims"},
 	})
 	if opts.InitialPage != "" {
 		if err := app.SetInitialPage(opts.InitialPage); err != nil {

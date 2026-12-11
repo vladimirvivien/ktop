@@ -126,6 +126,18 @@ func (c NetworkContext) GetItems() []FooterItem {
 	return sectionTableFooterItems(c.FocusedPanel, c.PageCount, c.Expanded, "services", "ingresses")
 }
 
+// DevicesContext provides footer items for the Devices top-level page.
+type DevicesContext struct {
+	FocusedPanel string // "header", "devices", "claims"
+	PageCount    int
+	Expanded     bool
+}
+
+// GetItems returns footer items based on the focused Devices panel.
+func (c DevicesContext) GetItems() []FooterItem {
+	return sectionTableFooterItems(c.FocusedPanel, c.PageCount, c.Expanded, "devices", "claims")
+}
+
 func sectionTableFooterItems(focusedPanel string, pageCount int, expanded bool, tablePanels ...string) []FooterItem {
 	if focusedPanel == "header" {
 		items := appendPageSwitchFooterItem([]FooterItem{{Key: "[Tab]", Action: "next"}}, pageCount)

@@ -129,17 +129,17 @@ This is the most compatible option for managed Kubernetes services.
 
 ## Navigation
 
-`ktop` organizes cluster inspection into five primary tabs (`[1]`–`[5]`), paired with in-place drill-down pages and elevated `ModalBox` overlays:
+`ktop` organizes cluster inspection into six primary tabs (`[1]`–`[6]`), paired with in-place drill-down pages and elevated `ModalBox` overlays:
 
 ![ktop v0.8.0 Navigation Map](images/arch-navigation-map.svg)
 
-Switch top-level tabs at any time using `1`–`5` or `<` / `>`. Launch directly onto a specific page with `--page=overview`, `--page=workloads`, `--page=storage`, `--page=network`, `--page=events`, or `ui.default_page` in `~/.ktop/config.yaml`.
+Switch top-level tabs at any time using `1`–`6` or `<` / `>`. Launch directly onto a specific page with `--page=overview`, `--page=workloads`, `--page=storage`, `--page=network`, `--page=events`, `--page=devices`, or `ui.default_page` in `~/.ktop/config.yaml`.
 
 ### Key Controls
 
 | Key | Action |
 |-----|--------|
-| **1–5 / &lt; / &gt;** | Switch between `[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, and `[5] Events` |
+| **1–6 / &lt; / &gt;** | Switch between `[1] Overview`, `[2] Workloads`, `[3] Storage`, `[4] Network`, `[5] Events`, and `[6] Devices` |
 | **Tab / Shift+Tab** | Cycle focus between header, tables, and detail sections (restores any expanded panel first) |
 | **Enter** | Drill down into the selected Node, Pod, Workload, Container, or Event |
 | **v** | Inspect full resource YAML inside a floating scrollable modal (`y` copies YAML to clipboard) |
@@ -159,7 +159,7 @@ Switch top-level tabs at any time using `1`–`5` or `<` / `>`. Launch directly 
 - **Dimmed modal backdrops**: Opening Pod Inspector, YAML viewer, Help (`?`), or Event Detail modals renders an elevated `ModalBox` over a dimmed header and workspace while keeping the bottom shortcut footer bright and legible.
 - **Contextual footer**: The bottom bar updates automatically with keys for the active tab, modal, detail card, or log viewer.
 - **Sorting**: Column headers underline a shortcut letter (such as `n` Name, `c` CPU, `m` Memory, `l` Stall); press the key to sort ascending/descending.
-- **Graceful telemetry degradation**: When metrics endpoints are unreachable (`metrics-server` without PSI/Net/Disk or `--metrics-source=none`), all five tabs stay navigable, showing `unavailable` indicators where stream counters do not apply.
+- **Graceful telemetry degradation**: When metrics endpoints are unreachable (`metrics-server` without PSI/Net/Disk or `--metrics-source=none`), all six tabs stay navigable, showing `unavailable` indicators where stream counters do not apply. On clusters without Dynamic Resource Allocation (`resource.k8s.io/v1`), `[6] Devices` automatically focuses on node extended resources and `kube-state-metrics` fallback telemetry.
 
 ## Pages
 
@@ -207,6 +207,19 @@ Events streams Kubernetes `Normal` and `Warning` events cluster-wide or scoped t
 - `/` — Filter across type, reason, object, namespace, source, and message
 - `y` — Copy selected event summary to clipboard
 - `Enter` — Open the floating **Event Detail** overlay (`g` jumps to the involved Pod, Node, or Workload; `v` views Event YAML)
+
+### Devices (`[6]`)
+
+Devices surfaces GPU, TPU, and other hardware accelerators alongside Dynamic Resource Allocation (DRA) telemetry in a Summary bar (`Accelerators`, `DRA`, `Claims`, `Pods`, `Tainted`, `Classes`) above equal `1:1` tables for **⚡ Device Pools & Slices** and **🔌 Claims & Accelerator Pods**.
+
+- **Device Pools & Slices** combines cluster extended device resources on Nodes (`nvidia.com/gpu`, `amd.com/gpu`, `google.com/tpu`, `deviceclass.resource.kubernetes.io/*`) with highest-generation DRA `ResourceSlice` pools (`resource.k8s.io/v1`), showing allocated vs. total capacity, tainted device counts, and pool status.
+- **Claims & Accelerator Pods** correlates DRA `ResourceClaim` objects (binding state, `DeviceClass`, driver, assigned devices, and `NetworkData` endpoints), extended-resource requesting Pods, and `kube-state-metrics` `kube_pod_resourceclaim_info` fallback entries when direct DRA API access is unavailable.
+
+**Controls:**
+- `Enter` — Drill down to the consuming Pod's Detail view (or inspect Node, `ResourceSlice`, or `ResourceClaim` YAML when no cached Pod applies)
+- `v` — Open full Node, `ResourceSlice`, `ResourceClaim`, or Pod YAML inside the modal viewer (`y` copies YAML)
+- `y` — Copy the selected entry's YAML (or claim reference) to clipboard
+- `x` / `/` — Expand the focused table or filter across pools, drivers, claims, and pods
 
 ### Node Detail
 

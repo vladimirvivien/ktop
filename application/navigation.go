@@ -12,6 +12,7 @@ const (
 	PageEvents         PageType = "events"
 	PageStorage        PageType = "storage"
 	PageNetwork        PageType = "network"
+	PageDevices        PageType = "devices"
 	PageNodeDetail     PageType = "node_detail"
 	PagePodDetail      PageType = "pod_detail"
 	PageContainerLogs  PageType = "container_logs"

@@ -776,6 +776,8 @@ func TestAppConfig_DefaultPageAndNormalizePage(t *testing.T) {
 		{" STORAGE ", "storage", false},
 		{"network", "network", false},
 		{" NETWORK ", "network", false},
+		{"devices", "devices", false},
+		{" DEVICES ", "devices", false},
 		{"unknown", "", true},
 	}
 	for _, tc := range pageCases {

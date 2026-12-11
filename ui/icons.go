@@ -24,6 +24,8 @@ var Icons = struct {
 	FileCabinet      string
 	Clock            string
 	TrafficLight     string
+	Lightning        string
+	Plug             string
 	// Status icons for visual indicators (using strings for multi-byte emojis)
 	Healthy   string
 	Error     string
@@ -58,6 +60,8 @@ var Icons = struct {
 	FileCabinet:      "🗄",
 	Clock:            "⏰",
 	TrafficLight:     "🚦",
+	Lightning:        "⚡",
+	Plug:             "🔌",
 	// Status icons
 	Healthy:   "✅",
 	Error:     "❌",
