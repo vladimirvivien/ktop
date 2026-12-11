@@ -122,6 +122,12 @@ func (p *K8sSnapshotProvider) Capture(ctx context.Context) (*snapshot.Snapshot, 
 		networkPtr = &networkSnap
 	}
 
+	devicesSnap, err := ctrl.GetDevicesSnapshot(ctx)
+	var devicesPtr *model.DevicesSnapshot
+	if err == nil {
+		devicesPtr = &devicesSnap
+	}
+
 	var podMetrics []*metrics.PodMetrics
 	if p.metricsSource != nil {
 		pm, err := p.metricsSource.GetAllPodMetrics(ctx)
@@ -207,6 +213,7 @@ func (p *K8sSnapshotProvider) Capture(ctx context.Context) (*snapshot.Snapshot, 
 		Events:           eventsPtr,
 		Storage:          storagePtr,
 		Network:          networkPtr,
+		Devices:          devicesPtr,
 		PodVolumeUsages:  podVolUsages,
 		PodNetworkErrors: podNetErrs,
 		KSM:              ctrl.GetKSMSnapshot(),

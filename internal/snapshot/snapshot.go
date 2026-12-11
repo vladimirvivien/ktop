@@ -18,6 +18,7 @@ type Snapshot struct {
 	Events     *EventsData     `json:"events,omitempty"`
 	Storage    *StorageData    `json:"storage,omitempty"`
 	Network    *NetworkData    `json:"network,omitempty"`
+	Devices    *DevicesData    `json:"devices,omitempty"`
 	Governance *GovernanceData `json:"governance,omitempty"`
 	SLIs       *SLIData        `json:"slis,omitempty"`
 }
@@ -462,6 +463,24 @@ func (s *Snapshot) Clone() *Snapshot {
 			NodeNetwork: slices.Clone(s.Network.NodeNetwork),
 		}
 	}
+	if s.Devices != nil {
+		pools := make([]DevicePoolData, len(s.Devices.Pools))
+		for i, p := range s.Devices.Pools {
+			p.Devices = slices.Clone(p.Devices)
+			pools[i] = p
+		}
+		consumers := make([]DeviceConsumerData, len(s.Devices.Consumers))
+		for i, c := range s.Devices.Consumers {
+			c.Consumers = slices.Clone(c.Consumers)
+			consumers[i] = c
+		}
+		cp.Devices = &DevicesData{
+			Summary:       s.Devices.Summary,
+			Pools:         pools,
+			Consumers:     consumers,
+			DeviceClasses: slices.Clone(s.Devices.DeviceClasses),
+		}
+	}
 	return &cp
 }
 
@@ -640,4 +659,73 @@ type NodeNetworkData struct {
 	TxDroppedPerSec float64 `json:"tx_dropped_per_sec"`
 	RxErrorsPerSec  float64 `json:"rx_errors_per_sec"`
 	TxErrorsPerSec  float64 `json:"tx_errors_per_sec"`
+}
+
+// DevicesData captures normalized accelerator and DRA resource telemetry.
+type DevicesData struct {
+	Summary       DevicesSummaryData   `json:"summary"`
+	Pools         []DevicePoolData     `json:"pools,omitempty"`
+	Consumers     []DeviceConsumerData `json:"consumers,omitempty"`
+	DeviceClasses []DeviceClassData    `json:"device_classes,omitempty"`
+}
+
+// DevicesSummaryData summarizes cluster-wide extended accelerator and DRA capacity and claim states.
+type DevicesSummaryData struct {
+	AcceleratorsAllocated int64 `json:"accelerators_allocated"`
+	AcceleratorsTotal     int64 `json:"accelerators_total"`
+	ExtendedAllocated     int64 `json:"extended_allocated"`
+	ExtendedTotal         int64 `json:"extended_total"`
+	DRASlices             int   `json:"dra_slices"`
+	DRADevicesTotal       int64 `json:"dra_devices_total"`
+	DRADevicesAllocated   int64 `json:"dra_devices_allocated"`
+	TaintedDevices        int   `json:"tainted_devices"`
+	ClaimsBound           int   `json:"claims_bound"`
+	ClaimsPending         int   `json:"claims_pending"`
+	ClaimsTotal           int   `json:"claims_total"`
+	AcceleratorPods       int   `json:"accelerator_pods"`
+	DeviceClasses         int   `json:"device_classes"`
+	DRAAvailable          bool  `json:"dra_available"`
+}
+
+// DevicePoolData captures a node extended-resource accelerator pool or DRA ResourceSlice.
+type DevicePoolData struct {
+	Name       string   `json:"name"`
+	Source     string   `json:"source"`
+	NodeName   string   `json:"node_name,omitempty"`
+	Resource   string   `json:"resource"`
+	Pool       string   `json:"pool,omitempty"`
+	Generation int64    `json:"generation,omitempty"`
+	Allocated  int64    `json:"allocated"`
+	Total      int64    `json:"total"`
+	Tainted    int      `json:"tainted,omitempty"`
+	Status     string   `json:"status"`
+	Devices    []string `json:"devices,omitempty"`
+	Age        string   `json:"age,omitempty"`
+}
+
+// DeviceConsumerData captures a DRA ResourceClaim, KSM-discovered claim, or extended-resource Pod consumer.
+type DeviceConsumerData struct {
+	Namespace      string   `json:"namespace,omitempty"`
+	Name           string   `json:"name"`
+	Type           string   `json:"type"`
+	Source         string   `json:"source"`
+	ResourceClass  string   `json:"resource_class,omitempty"`
+	Driver         string   `json:"driver,omitempty"`
+	PodName        string   `json:"pod_name,omitempty"`
+	Consumers      []string `json:"consumers,omitempty"`
+	NodeName       string   `json:"node_name,omitempty"`
+	Devices        string   `json:"devices,omitempty"`
+	RequestedCount int64    `json:"requested_count,omitempty"`
+	AllocatedCount int64    `json:"allocated_count,omitempty"`
+	NetworkInfo    string   `json:"network_info,omitempty"`
+	Status         string   `json:"status"`
+	Age            string   `json:"age,omitempty"`
+}
+
+// DeviceClassData captures a resource.k8s.io/v1 DeviceClass entry.
+type DeviceClassData struct {
+	Name                 string `json:"name"`
+	ExtendedResourceName string `json:"extended_resource_name,omitempty"`
+	SelectorCount        int    `json:"selector_count,omitempty"`
+	Age                  string `json:"age,omitempty"`
 }

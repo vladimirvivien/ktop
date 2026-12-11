@@ -25,6 +25,7 @@ type BuildInput struct {
 	Events           *model.EventsSnapshot
 	Storage          *model.StorageSnapshot
 	Network          *model.NetworkSnapshot
+	Devices          *model.DevicesSnapshot
 	PodVolumeUsages  map[string][]PodVolumeUsageData
 	PodNetworkErrors map[string]metrics.NetworkErrorRates
 	KSM              *ksm.Snapshot
@@ -153,6 +154,7 @@ func (b *Builder) Build(ctx context.Context, in BuildInput) (*Snapshot, error) {
 		Events:     eventsDataFromModel(in.Events),
 		Storage:    storageDataFromModel(in.Storage),
 		Network:    networkDataFromModel(in.Network),
+		Devices:    devicesDataFromModel(in.Devices),
 		Governance: governanceDataFromKSM(in.KSM),
 		SLIs:       sliDataFromSnapshot(in.SLI),
 	}, nil
@@ -993,6 +995,77 @@ func networkDataFromModel(netSnap *model.NetworkSnapshot) *NetworkData {
 			TxDroppedPerSec: n.TxDroppedSec,
 			RxErrorsPerSec:  n.RxErrorsSec,
 			TxErrorsPerSec:  n.TxErrorsSec,
+		})
+	}
+	return out
+}
+
+func devicesDataFromModel(devSnap *model.DevicesSnapshot) *DevicesData {
+	if devSnap == nil {
+		return nil
+	}
+	out := &DevicesData{
+		Summary: DevicesSummaryData{
+			AcceleratorsAllocated: devSnap.Summary.AcceleratorsAllocated,
+			AcceleratorsTotal:     devSnap.Summary.AcceleratorsTotal,
+			ExtendedAllocated:     devSnap.Summary.ExtendedAllocated,
+			ExtendedTotal:         devSnap.Summary.ExtendedTotal,
+			DRASlices:             devSnap.Summary.DRASlices,
+			DRADevicesTotal:       devSnap.Summary.DRADevicesTotal,
+			DRADevicesAllocated:   devSnap.Summary.DRADevicesAllocated,
+			TaintedDevices:        devSnap.Summary.TaintedDevices,
+			ClaimsBound:           devSnap.Summary.ClaimsBound,
+			ClaimsPending:         devSnap.Summary.ClaimsPending,
+			ClaimsTotal:           devSnap.Summary.ClaimsTotal,
+			AcceleratorPods:       devSnap.Summary.AcceleratorPods,
+			DeviceClasses:         devSnap.Summary.DeviceClasses,
+			DRAAvailable:          devSnap.Summary.DRAAvailable,
+		},
+		Pools:         make([]DevicePoolData, 0, len(devSnap.Pools)),
+		Consumers:     make([]DeviceConsumerData, 0, len(devSnap.Consumers)),
+		DeviceClasses: make([]DeviceClassData, 0, len(devSnap.DeviceClasses)),
+	}
+	for _, p := range devSnap.Pools {
+		out.Pools = append(out.Pools, DevicePoolData{
+			Name:       p.Name,
+			Source:     p.Source,
+			NodeName:   p.NodeName,
+			Resource:   p.Resource,
+			Pool:       p.Pool,
+			Generation: p.Generation,
+			Allocated:  p.Allocated,
+			Total:      p.Total,
+			Tainted:    p.Tainted,
+			Status:     p.Status,
+			Devices:    slices.Clone(p.Devices),
+			Age:        p.Age,
+		})
+	}
+	for _, c := range devSnap.Consumers {
+		out.Consumers = append(out.Consumers, DeviceConsumerData{
+			Namespace:      c.Namespace,
+			Name:           c.Name,
+			Type:           c.Type,
+			Source:         c.Source,
+			ResourceClass:  c.ResourceClass,
+			Driver:         c.Driver,
+			PodName:        c.PodName,
+			Consumers:      slices.Clone(c.Consumers),
+			NodeName:       c.NodeName,
+			Devices:        c.Devices,
+			RequestedCount: c.RequestedCount,
+			AllocatedCount: c.AllocatedCount,
+			NetworkInfo:    c.NetworkInfo,
+			Status:         c.Status,
+			Age:            c.Age,
+		})
+	}
+	for _, dc := range devSnap.DeviceClasses {
+		out.DeviceClasses = append(out.DeviceClasses, DeviceClassData{
+			Name:                 dc.Name,
+			ExtendedResourceName: dc.ExtendedResourceName,
+			SelectorCount:        dc.SelectorCount,
+			Age:                  dc.Age,
 		})
 	}
 	return out

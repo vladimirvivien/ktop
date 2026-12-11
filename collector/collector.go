@@ -56,6 +56,7 @@ type Aggregate struct {
 	Events           *snapshot.EventsData     `json:"events,omitempty"`
 	Storage          *snapshot.StorageData    `json:"storage,omitempty"`
 	Network          *snapshot.NetworkData    `json:"network,omitempty"`
+	Devices          *snapshot.DevicesData    `json:"devices,omitempty"`
 	Governance       *snapshot.GovernanceData `json:"governance,omitempty"`
 	SLIs             *snapshot.SLIData        `json:"slis,omitempty"`
 	Samples          []*snapshot.Snapshot     `json:"samples,omitempty"`
@@ -209,6 +210,7 @@ func (c *Collector) buildAggregate(start, end time.Time, intervalSec float64, sa
 		Events:           latest.Events,
 		Storage:          latest.Storage,
 		Network:          latest.Network,
+		Devices:          latest.Devices,
 		Governance:       latest.Governance,
 		SLIs:             latest.SLIs,
 	}
