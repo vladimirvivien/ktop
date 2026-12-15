@@ -212,6 +212,8 @@ Events streams Kubernetes `Normal` and `Warning` events cluster-wide or scoped t
 
 Devices surfaces GPU, TPU, and other hardware accelerators alongside Dynamic Resource Allocation (DRA) telemetry in a Summary bar (`Accelerators`, `DRA`, `Claims`, `Pods`, `Tainted`, `Classes`) above equal `1:1` tables for **⚡ Device Pools & Slices** and **🔌 Claims & Accelerator Pods**.
 
+![ktop Devices tab](images/ktop-devices.png)
+
 - **Device Pools & Slices** combines cluster extended device resources on Nodes (`nvidia.com/gpu`, `amd.com/gpu`, `google.com/tpu`, `deviceclass.resource.kubernetes.io/*`) with highest-generation DRA `ResourceSlice` pools (`resource.k8s.io/v1`), showing allocated vs. total capacity, tainted device counts, and pool status.
 - **Claims & Accelerator Pods** correlates DRA `ResourceClaim` objects (binding state, `DeviceClass`, driver, assigned devices, and `NetworkData` endpoints), extended-resource requesting Pods, and `kube-state-metrics` `kube_pod_resourceclaim_info` fallback entries when direct DRA API access is unavailable.
 
