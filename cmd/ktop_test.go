@@ -325,13 +325,13 @@ func TestNewKtopCmd_UIEngineFlagAndPageValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("v2 accepts nodes page and reports unavailable engine cleanly", func(t *testing.T) {
+	t.Run("demo without v2 fails fast", func(t *testing.T) {
 		t.Setenv(userdir.EnvVar, t.TempDir())
 		c := NewKtopCmd()
-		c.SetArgs([]string{"--ui=v2", "--page=nodes"})
+		c.SetArgs([]string{"--demo"})
 		err := c.Execute()
-		if err == nil || !strings.Contains(err.Error(), "not yet available") {
-			t.Fatalf("expected v2 unavailable error after page validation, got: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "--demo requires --ui=v2") {
+			t.Fatalf("expected --demo requires --ui=v2 error, got: %v", err)
 		}
 		if got := ExitCode(err); got != ExitInvalidFlags {
 			t.Fatalf("ExitCode(%v) = %d, want %d", err, got, ExitInvalidFlags)
@@ -340,12 +340,12 @@ func TestNewKtopCmd_UIEngineFlagAndPageValidation(t *testing.T) {
 
 	t.Run("KTOP_UI env var selects engine when flag omitted", func(t *testing.T) {
 		t.Setenv(userdir.EnvVar, t.TempDir())
-		t.Setenv("KTOP_UI", "v2")
+		t.Setenv("KTOP_UI", "v3")
 		c := NewKtopCmd()
-		c.SetArgs([]string{"--page=pods"})
+		c.SetArgs([]string{})
 		err := c.Execute()
-		if err == nil || !strings.Contains(err.Error(), "not yet available") {
-			t.Fatalf("expected KTOP_UI=v2 to validate pods and report unavailable, got: %v", err)
+		if err == nil || !strings.Contains(err.Error(), "invalid ui engine") {
+			t.Fatalf("expected KTOP_UI=v3 to fail validation, got: %v", err)
 		}
 	})
 }

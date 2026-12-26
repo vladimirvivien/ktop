@@ -1,0 +1,599 @@
+package btui
+
+import (
+	"fmt"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	apprt "github.com/vladimirvivien/ktop/application/runtime"
+	"github.com/vladimirvivien/ktop/health"
+	"github.com/vladimirvivien/ktop/internal/history"
+	"github.com/vladimirvivien/ktop/internal/snapshot"
+	itheme "github.com/vladimirvivien/ktop/internal/theme"
+	"github.com/vladimirvivien/ktop/ui/bt"
+)
+
+// RootConfig configures a RootModel instance.
+type RootConfig struct {
+	ThemePreset bt.ThemeName
+	ColorMode   itheme.ColorMode
+	InitialPage string
+	Namespace   string
+	Animations  bool
+	DemoMode    bool
+	History     *history.Store
+	InitialSnap *snapshot.Snapshot
+	YAML        YAMLResolver
+	OnReconnect func()
+}
+
+// RootModel is the top-level Bubble Tea v2 model owning global chrome, tab routing,
+// theme resolution, toast notifications, and the shared floating InspectorModal.
+type RootModel struct {
+	width  int
+	height int
+
+	pages     []PageModel
+	activeIdx int
+
+	themePreset bt.ThemeName
+	colorMode   itheme.ColorMode
+	isDark      bool
+	theme       bt.Theme
+	animations  bool
+	demoMode    bool
+	namespace   string
+
+	statusText string
+	lastErr    error
+	apiState   health.APIState
+
+	snap    *snapshot.Snapshot
+	history *history.Store
+
+	inspector   *InspectorModal
+	yamlLookup  YAMLResolver
+	onReconnect func()
+
+	toastID    int
+	toast      bt.ToastOpts
+	toastShown bool
+
+	mouseEnabled bool
+	animating    bool
+}
+
+// NewRootModel constructs a RootModel with the 8 canonical tabs registered.
+func NewRootModel(cfg RootConfig) *RootModel {
+	if cfg.History == nil {
+		cfg.History = history.NewStore(history.DefaultMaxSamples)
+	}
+	if cfg.Namespace == "" {
+		cfg.Namespace = "all"
+	}
+	if cfg.ThemePreset == "" {
+		cfg.ThemePreset = bt.ThemeAuto
+	}
+	if cfg.ColorMode == "" {
+		cfg.ColorMode = itheme.ColorModeAuto
+	}
+
+	pages := []PageModel{
+		NewOverviewPage(),
+		newPlaceholderPage("nodes", "Nodes", "Nod", "2", "Dedicated Nodes workspace (25% Summary / 75% List) with inline bars and Node Inspector."),
+		newPlaceholderPage("pods", "Pods", "Pod", "3", "Dedicated Pods workspace (25% Summary / 75% List) with Pod/Log/YAML Inspector."),
+		newPlaceholderPage("workloads", "Workloads", "Wrk", "4", "Full-screen 2x2 Workloads grid (Deployments, StatefulSets, DaemonSets, Jobs)."),
+		newPlaceholderPage("storage", "Storage", "Str", "5", "Storage workspace (PersistentVolumeClaims with fill/inode bars & PersistentVolumes)."),
+		newPlaceholderPage("network", "Network", "Net", "6", "Network workspace (Services, EndpointSlices, Ingresses, RX/TX & drops/errors)."),
+		newPlaceholderPage("events", "Events", "Evt", "7", "Live Events stream ([w] warnings-only, [f] freeze/pause, [g] cross-tab jump)."),
+		newPlaceholderPage("devices", "Devices", "Dev", "8", "Accelerators & Kubernetes DRA (ResourceSlices, ResourceClaims, DeviceClasses)."),
+	}
+
+	m := &RootModel{
+		width:        120,
+		height:       36,
+		pages:        pages,
+		activeIdx:    0,
+		themePreset:  cfg.ThemePreset,
+		colorMode:    cfg.ColorMode,
+		isDark:       true,
+		animations:   cfg.Animations,
+		demoMode:     cfg.DemoMode,
+		namespace:    cfg.Namespace,
+		statusText:   "Connecting to cluster...",
+		apiState:     health.APIHealthy,
+		history:      cfg.History,
+		yamlLookup:   cfg.YAML,
+		onReconnect:  cfg.OnReconnect,
+		mouseEnabled: true,
+	}
+	m.theme = bt.ResolveThemeWithMode(m.themePreset, m.colorMode, m.isDark)
+
+	if cfg.InitialPage != "" {
+		m.selectPageByID(cfg.InitialPage)
+	}
+	if cfg.InitialSnap != nil {
+		m.applySnapshot(cfg.InitialSnap, false)
+	}
+	return m
+}
+
+// Init requests terminal background polarity for automatic dark/light theme resolution.
+func (m *RootModel) Init() tea.Cmd {
+	return tea.RequestBackgroundColor
+}
+
+// Update handles Bubble Tea messages and delegates page/modal events cleanly.
+func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.width = msg.Width
+		m.height = msg.Height
+		return m, nil
+
+	case tea.BackgroundColorMsg:
+		m.isDark = msg.IsDark()
+		m.theme = bt.ResolveThemeWithMode(m.themePreset, m.colorMode, m.isDark)
+		return m, nil
+
+	case StatusMsg:
+		m.statusText = msg.Text
+		m.lastErr = msg.Err
+		return m, nil
+
+	case APIHealthMsg:
+		m.apiState = msg.State
+		switch msg.State {
+		case health.APIHealthy:
+			return m, m.showToast(bt.ToastOpts{
+				Level:   bt.ToastSuccess,
+				Title:   "Kubernetes API",
+				Message: msg.Message,
+			}, 3*time.Second)
+		case health.APIUnhealthy:
+			return m, m.showToast(bt.ToastOpts{
+				Level:      bt.ToastWarning,
+				Title:      "API Reconnecting",
+				Message:    msg.Message,
+				Persistent: true,
+			}, 0)
+		case health.APIDisconnected:
+			return m, m.showToast(bt.ToastOpts{
+				Level:      bt.ToastError,
+				Title:      "API Disconnected",
+				Message:    msg.Message,
+				Hint:       "Press R to retry · q to quit",
+				Persistent: true,
+			}, 0)
+		}
+		return m, nil
+
+	case MetricsHealthMsg:
+		switch msg.Transition {
+		case apprt.MetricsTransitionConnected:
+			return m, m.showToast(bt.ToastOpts{
+				Level:   bt.ToastSuccess,
+				Title:   "Metrics Connected",
+				Message: fmt.Sprintf("%s metrics active", msg.Info.Type),
+			}, 3*time.Second)
+		case apprt.MetricsTransitionDisconnected:
+			return m, m.showToast(bt.ToastOpts{
+				Level:   bt.ToastError,
+				Title:   "Metrics Unavailable",
+				Message: fmt.Sprintf("%s connection failed", msg.Info.Type),
+			}, 5*time.Second)
+		}
+		return m, nil
+
+	case toastExpireMsg:
+		if msg.id == m.toastID && !m.toast.Persistent {
+			m.toastShown = false
+		}
+		return m, nil
+
+	case OpenInspectorMsg:
+		m.inspector = NewInspectorModal(msg.Target, m.yamlLookup)
+		return m, nil
+
+	case SnapshotMsg:
+		if msg.Snapshot != nil {
+			m.statusText = ""
+			m.lastErr = nil
+			shouldAnimate := m.animations && !m.theme.Monochrome
+			m.applySnapshot(msg.Snapshot, shouldAnimate)
+			if shouldAnimate && m.anyAnimationsActive() && !m.animating {
+				m.animating = true
+				return m, scheduleAnimTick()
+			}
+		}
+		return m, nil
+
+	case animTickMsg:
+		if !m.animations || m.theme.Monochrome {
+			m.snapAllAnimations()
+			m.animating = false
+			return m, nil
+		}
+		if m.stepAllAnimations() {
+			return m, scheduleAnimTick()
+		}
+		m.animating = false
+		return m, nil
+
+	case tea.KeyPressMsg:
+		return m.handleKey(msg)
+
+	case tea.MouseClickMsg:
+		if m.mouseEnabled {
+			return m.handleMouseClick(msg)
+		}
+		return m, nil
+
+	case tea.MouseWheelMsg:
+		if m.mouseEnabled {
+			return m.handleMouseWheel(msg)
+		}
+		return m, nil
+	}
+
+	return m, nil
+}
+
+func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
+	k := msg.String()
+
+	if k == "ctrl+c" {
+		return m, tea.Quit
+	}
+
+	if m.inspector != nil {
+		closed, cmd := m.inspector.HandleKey(k, m.snap)
+		if closed {
+			m.inspector = nil
+		}
+		return m, cmd
+	}
+
+	// API disconnect reconnect shortcut.
+	if (k == "R" || k == "r") && m.apiState == health.APIDisconnected && m.onReconnect != nil {
+		m.onReconnect()
+		return m, nil
+	}
+
+	switch k {
+	case "q":
+		return m, tea.Quit
+	case "T":
+		m.cycleTheme()
+		return m, nil
+	case "a":
+		m.animations = !m.animations
+		if !m.animations {
+			m.snapAllAnimations()
+			m.animating = false
+		}
+		return m, nil
+	case "M":
+		m.mouseEnabled = !m.mouseEnabled
+		return m, nil
+	case ">":
+		if len(m.pages) > 1 {
+			m.activeIdx = (m.activeIdx + 1) % len(m.pages)
+		}
+		return m, nil
+	case "<":
+		if len(m.pages) > 1 {
+			m.activeIdx = (m.activeIdx - 1 + len(m.pages)) % len(m.pages)
+		}
+		return m, nil
+	case "esc":
+		if m.toastShown && !m.toast.Persistent {
+			m.toastShown = false
+			return m, nil
+		}
+	}
+
+	// Numeric tab keys 1..9.
+	if len(k) == 1 && k[0] >= '1' && k[0] <= '9' {
+		idx := int(k[0] - '1')
+		if idx < len(m.pages) {
+			m.activeIdx = idx
+			return m, nil
+		}
+	}
+
+	if page := m.activePage(); page != nil {
+		if handled, cmd := page.HandleKey(msg); handled || cmd != nil {
+			return m, cmd
+		}
+	}
+
+	return m, nil
+}
+
+func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd) {
+	if msg.Button != tea.MouseLeft {
+		return m, nil
+	}
+	w := max(m.width, 60)
+	h := max(m.height, 18)
+
+	if m.inspector != nil {
+		closed, cmd := m.inspector.HandleMouseClick(msg.X, msg.Y, w, h, m.snap)
+		if closed {
+			m.inspector = nil
+		}
+		return m, cmd
+	}
+
+	// Top 1-row tab bar hit-testing (shared exact bounds with bt.RenderTopBar).
+	if msg.Y == 0 {
+		for _, b := range bt.TopBarBounds(w, m.tabItems()) {
+			if msg.X >= b.StartX && msg.X < b.EndX && b.Index < len(m.pages) {
+				m.activeIdx = b.Index
+				return m, nil
+			}
+		}
+		return m, nil
+	}
+
+	// Delegate workspace body clicks (offset Y by 1-row top bar).
+	bodyH := max(1, h-2)
+	if msg.Y >= 1 && msg.Y < 1+bodyH {
+		if page := m.activePage(); page != nil {
+			return m, page.HandleMouseClick(msg.X, msg.Y-1, w, bodyH)
+		}
+	}
+	return m, nil
+}
+
+func (m *RootModel) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd) {
+	up := msg.Button == tea.MouseWheelUp
+	w := max(m.width, 60)
+	h := max(m.height, 18)
+
+	if m.inspector != nil {
+		m.inspector.HandleMouseWheel(up)
+		return m, nil
+	}
+
+	bodyH := max(1, h-2)
+	if msg.Y >= 1 && msg.Y < 1+bodyH {
+		if page := m.activePage(); page != nil {
+			return m, page.HandleMouseWheel(msg.X, msg.Y-1, w, bodyH, up)
+		}
+	}
+	return m, nil
+}
+
+func (m *RootModel) applySnapshot(snap *snapshot.Snapshot, animate bool) {
+	m.snap = snap
+	if m.demoMode {
+		m.history.PushSnapshot(snap)
+	}
+	for _, p := range m.pages {
+		p.ApplySnapshot(snap, m.history, animate)
+	}
+}
+
+func (m *RootModel) anyAnimationsActive() bool {
+	for _, p := range m.pages {
+		if p.HasActiveAnimations() {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *RootModel) stepAllAnimations() bool {
+	active := false
+	for _, p := range m.pages {
+		if p.StepAnimations() {
+			active = true
+		}
+	}
+	return active
+}
+
+func (m *RootModel) snapAllAnimations() {
+	for _, p := range m.pages {
+		p.SnapAnimations()
+	}
+}
+
+func (m *RootModel) cycleTheme() {
+	m.themePreset = bt.NextTheme(m.theme.Name)
+	mode := m.colorMode
+	if m.themePreset == bt.ThemeMonochrome {
+		mode = itheme.ColorModeNone
+	} else if mode == itheme.ColorModeNone {
+		mode = itheme.ColorModeAuto
+	}
+	m.theme = bt.ResolveThemeWithMode(m.themePreset, mode, m.isDark)
+	if m.theme.Monochrome {
+		m.snapAllAnimations()
+		m.animating = false
+	}
+}
+
+func (m *RootModel) showToast(opts bt.ToastOpts, ttl time.Duration) tea.Cmd {
+	m.toastID++
+	id := m.toastID
+	m.toast = opts
+	m.toastShown = true
+	if ttl <= 0 || opts.Persistent {
+		return nil
+	}
+	return tea.Tick(ttl, func(time.Time) tea.Msg {
+		return toastExpireMsg{id: id}
+	})
+}
+
+func (m *RootModel) selectPageByID(id string) {
+	target := strings.ToLower(strings.TrimSpace(id))
+	for i, p := range m.pages {
+		if strings.EqualFold(p.ID(), target) || strings.EqualFold(p.Title(), target) {
+			m.activeIdx = i
+			return
+		}
+	}
+}
+
+func (m *RootModel) activePage() PageModel {
+	if m.activeIdx < 0 || m.activeIdx >= len(m.pages) {
+		return nil
+	}
+	return m.pages[m.activeIdx]
+}
+
+func (m *RootModel) tabItems() []bt.TabItem {
+	items := make([]bt.TabItem, len(m.pages))
+	for i, p := range m.pages {
+		items[i] = bt.TabItem{
+			Key:        p.Key(),
+			Label:      p.Title(),
+			ShortLabel: p.ShortTitle(),
+		}
+	}
+	return items
+}
+
+func scheduleAnimTick() tea.Cmd {
+	return tea.Tick(time.Second/30, func(t time.Time) tea.Msg {
+		return animTickMsg(t)
+	})
+}
+
+// View renders the Bubble Tea v2 screen.
+func (m *RootModel) View() tea.View {
+	w := m.width
+	h := m.height
+	if w <= 0 {
+		w = 120
+	}
+	if h <= 0 {
+		h = 36
+	}
+
+	content := m.renderBase(w, h)
+	if m.inspector != nil && m.snap != nil {
+		modal := m.inspector.View(m.theme, w, h, m.snap)
+		content = bt.CompositeModal(m.theme, content, modal, w, h)
+	}
+	if m.toastShown {
+		content = bt.CompositeToast(m.theme, content, m.toast, w, h)
+	}
+
+	v := tea.NewView(content)
+	v.AltScreen = true
+	if m.mouseEnabled {
+		v.MouseMode = tea.MouseModeCellMotion
+	} else {
+		v.MouseMode = tea.MouseModeNone
+	}
+	return v
+}
+
+func (m *RootModel) renderBase(w, h int) string {
+	topBar := bt.RenderTopBar(m.theme, w, m.tabItems(), m.activeIdx, m.renderTopMeta())
+	keyBar := bt.RenderKeyBar(m.theme, w, m.keyHints(), m.renderRightNote())
+
+	availH := max(1, h-2)
+
+	var body string
+	if m.snap == nil {
+		body = m.renderLoadingState(w, availH)
+	} else if page := m.activePage(); page != nil {
+		body = page.View(m.theme, w, availH, m.snap, m.history)
+	}
+
+	return topBar + "\n" + normalizeBlockHeight(body, w, availH) + "\n" + keyBar
+}
+
+func (m *RootModel) renderLoadingState(w, availH int) string {
+	msg := m.statusText
+	if msg == "" {
+		msg = "Waiting for cluster telemetry..."
+	}
+	if m.lastErr != nil {
+		msg = "✕ " + m.lastErr.Error()
+	}
+	content := "\n  " + m.theme.StyleFG(m.theme.Accent).Bold(true).Render("●") + " " + m.theme.StyleFG(m.theme.Text).Render(msg)
+	return bt.RenderPanel(m.theme, bt.PanelOpts{
+		Title:   "ktop · Starting",
+		Width:   w,
+		Height:  availH,
+		Focused: true,
+	}, content)
+}
+
+func (m *RootModel) renderTopMeta() string {
+	var parts []string
+	if m.demoMode {
+		badge := m.theme.StyleFG(m.theme.OK).Bold(true).Render("● DEMO")
+		if m.theme.Monochrome {
+			badge = lipgloss.NewStyle().Bold(true).Render("● DEMO")
+		}
+		parts = append(parts, badge)
+	} else if m.apiState == health.APIDisconnected {
+		parts = append(parts, m.theme.StyleFG(m.theme.Crit).Bold(true).Render("✕ OFFLINE"))
+	} else if m.apiState == health.APIUnhealthy {
+		parts = append(parts, m.theme.StyleFG(m.theme.Warn).Bold(true).Render("▲ RETRY"))
+	}
+	if m.snap != nil {
+		if m.snap.Cluster.Context != "" {
+			parts = append(parts, m.theme.StyleFG(m.theme.Text).Render(m.snap.Cluster.Context))
+		}
+		if m.snap.Cluster.KubernetesVersion != "" {
+			parts = append(parts, m.theme.StyleFG(m.theme.Muted).Render(m.snap.Cluster.KubernetesVersion))
+		}
+	}
+	parts = append(parts, m.theme.StyleFG(m.theme.Muted).Render("ns:"+m.namespace))
+	return strings.Join(parts, m.theme.StyleFG(m.theme.Subtle).Render(" · "))
+}
+
+func (m *RootModel) renderRightNote() string {
+	anim := "on"
+	if !m.animations || m.theme.Monochrome {
+		anim = "off"
+	}
+	mouse := "on"
+	if !m.mouseEnabled {
+		mouse = "off"
+	}
+	return fmt.Sprintf("theme:%s · anim:%s · mouse:%s", m.theme.Name, anim, mouse)
+}
+
+func (m *RootModel) keyHints() []bt.KeyHint {
+	if m.inspector != nil {
+		return m.inspector.KeyHints()
+	}
+	var hints []bt.KeyHint
+	if page := m.activePage(); page != nil {
+		hints = append(hints, page.KeyHints()...)
+	}
+	hints = append(hints,
+		bt.KeyHint{Key: "1-8/<>", Label: "page"},
+		bt.KeyHint{Key: "T", Label: "theme"},
+		bt.KeyHint{Key: "q", Label: "quit"},
+	)
+	return hints
+}
+
+func normalizeBlockHeight(block string, w, h int) string {
+	lines := strings.Split(block, "\n")
+	if block == "" {
+		lines = nil
+	}
+	out := make([]string, h)
+	for i := 0; i < h; i++ {
+		if i < len(lines) {
+			out[i] = bt.FitLine(lines[i], w)
+		} else {
+			out[i] = strings.Repeat(" ", w)
+		}
+	}
+	return strings.Join(out, "\n")
+}

@@ -1,0 +1,180 @@
+package btui
+
+import (
+	"strings"
+	"sync/atomic"
+	"testing"
+
+	tea "charm.land/bubbletea/v2"
+	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
+	"github.com/vladimirvivien/ktop/health"
+	"github.com/vladimirvivien/ktop/internal/history"
+	itheme "github.com/vladimirvivien/ktop/internal/theme"
+	"github.com/vladimirvivien/ktop/ui/bt"
+)
+
+func newDemoRoot(t *testing.T, theme bt.ThemeName, mode itheme.ColorMode) *RootModel {
+	t.Helper()
+	hist := history.NewStore(history.DefaultMaxSamples)
+	_, snap := NewDemoGenerator(hist)
+	return NewRootModel(RootConfig{
+		ThemePreset: theme,
+		ColorMode:   mode,
+		Namespace:   "all",
+		Animations:  true,
+		DemoMode:    true,
+		History:     hist,
+		InitialSnap: snap,
+	})
+}
+
+func TestRootModel_ResponsiveGeometryAndThemes(t *testing.T) {
+	sizes := [][2]int{
+		{80, 24},
+		{120, 35},
+		{180, 50},
+		{240, 70},
+	}
+	themes := []struct {
+		name bt.ThemeName
+		mode itheme.ColorMode
+	}{
+		{bt.ThemeDark, itheme.ColorModeTrueColor},
+		{bt.ThemeLight, itheme.ColorModeTrueColor},
+		{bt.ThemeANSI, itheme.ColorMode16},
+		{bt.ThemeMonochrome, itheme.ColorModeNone},
+	}
+
+	for _, th := range themes {
+		m := newDemoRoot(t, th.name, th.mode)
+		for _, sz := range sizes {
+			m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+			rendered := m.View().Content
+			lines := strings.Split(rendered, "\n")
+			if len(lines) != sz[1] {
+				t.Fatalf("theme=%s size=%dx%d: got %d lines, want %d", th.name, sz[0], sz[1], len(lines), sz[1])
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w != sz[0] {
+					t.Fatalf("theme=%s size=%dx%d line %d width = %d, want %d", th.name, sz[0], sz[1], i, w, sz[0])
+				}
+			}
+		}
+	}
+}
+
+func TestRootModel_HotspotToInspectorAndNodePodSwap(t *testing.T) {
+	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	// Enter opens Inspector for top hotspot (crash-worker pod).
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on hotspot to emit OpenInspectorMsg cmd")
+	}
+	m.Update(cmd())
+	if m.inspector == nil {
+		t.Fatal("expected InspectorModal to open")
+	}
+	if m.inspector.target.Kind != InspectorPod {
+		t.Fatalf("expected Pod target, got %v", m.inspector.target.Kind)
+	}
+
+	// Switch to Events tab (3) and verify real Snapshot event renders.
+	m.Update(tea.KeyPressMsg{Text: "3"})
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "BackOff") {
+		t.Fatalf("expected real BackOff event in Pod Inspector Events tab")
+	}
+
+	// Switch to YAML tab (4) and verify YAML renders.
+	m.Update(tea.KeyPressMsg{Text: "4"})
+	view = ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "kind: Pod") {
+		t.Fatalf("expected Pod YAML in Inspector YAML tab")
+	}
+
+	// ESC closes modal.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inspector != nil {
+		t.Fatal("expected ESC to close InspectorModal")
+	}
+
+	// Open a Node Inspector, switch to [Pods] tab, drill inline into a Pod, then ESC back to Node.
+	m.Update(OpenInspectorMsg{Target: InspectorTarget{Kind: InspectorNode, Name: "worker-us-1a"}})
+	m.Update(tea.KeyPressMsg{Text: "2"}) // Pods tab
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.inspector == nil || m.inspector.target.Kind != InspectorPod || m.inspector.parent == nil {
+		t.Fatalf("expected inline Node -> Pod swap with parent crumb, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inspector == nil || m.inspector.target.Kind != InspectorNode || m.inspector.parent != nil {
+		t.Fatalf("expected first ESC to return to parent Node Inspector, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inspector != nil {
+		t.Fatal("expected second ESC to close modal")
+	}
+}
+
+func TestRootModel_TabSwitchingMouseAndReconnect(t *testing.T) {
+	var reconnected atomic.Bool
+	hist := history.NewStore(history.DefaultMaxSamples)
+	_, snap := NewDemoGenerator(hist)
+	m := NewRootModel(RootConfig{
+		ThemePreset: bt.ThemeDark,
+		ColorMode:   itheme.ColorModeTrueColor,
+		Namespace:   "all",
+		Animations:  false,
+		DemoMode:    true,
+		History:     hist,
+		InitialSnap: snap,
+		OnReconnect: func() { reconnected.Store(true) },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 38})
+
+	// Click tab 8 (Devices) via exact TopBarBounds.
+	bounds := bt.TopBarBounds(140, m.tabItems())
+	if len(bounds) != 8 {
+		t.Fatalf("expected 8 tab bounds at 140 cols, got %d", len(bounds))
+	}
+	m.Update(tea.MouseClickMsg{X: bounds[7].StartX + 1, Y: 0, Button: tea.MouseLeft})
+	if m.activeIdx != 7 {
+		t.Fatalf("expected clicking Devices tab to select index 7, got %d", m.activeIdx)
+	}
+
+	// '>' wraps back to Overview (0).
+	m.Update(tea.KeyPressMsg{Text: ">"})
+	if m.activeIdx != 0 {
+		t.Fatalf("expected '>' to wrap to 0, got %d", m.activeIdx)
+	}
+
+	// API disconnect toast + 'R' reconnect.
+	m.Update(APIHealthMsg{State: health.APIDisconnected, Message: "connection lost"})
+	if !m.toastShown || !strings.Contains(ansi.Strip(m.View().Content), "API Disconnected") {
+		t.Fatal("expected persistent API Disconnected toast")
+	}
+	m.Update(tea.KeyPressMsg{Text: "R"})
+	if !reconnected.Load() {
+		t.Fatal("expected 'R' to trigger async reconnect callback")
+	}
+}
+
+func TestOverviewPage_MetricsServerAutoCollapse(t *testing.T) {
+	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
+	m.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+
+	snap := m.snap.Clone()
+	snap.Cluster.MetricsSource = "metrics-server"
+	snap.Summary.NetworkRxRateBytesPerS = 0
+	snap.Summary.NetworkTxRateBytesPerS = 0
+	snap.Summary.DiskReadRateBytesPerS = 0
+	snap.Summary.DiskWriteRateBytesPerS = 0
+	m.Update(SnapshotMsg{Snapshot: snap})
+
+	view := ansi.Strip(m.View().Content)
+	if strings.Contains(view, "Network I/O") || strings.Contains(view, "Disk I/O") {
+		t.Fatal("expected Network I/O and Disk I/O panels to auto-collapse under metrics-server")
+	}
+}
