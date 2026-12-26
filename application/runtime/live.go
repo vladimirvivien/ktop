@@ -44,6 +44,7 @@ type LiveOptions struct {
 	Provider          collector.SnapshotProvider
 	PollInterval      time.Duration
 	WarmupTimeout     time.Duration
+	SkipMetricsWarmup bool
 	HistoryMaxSamples int
 
 	OnSnapshot      func(*snapshot.Snapshot)
@@ -84,7 +85,9 @@ func NewLiveRuntime(k8sC *k8s.Client, metricsSource metrics.MetricsSource, opts 
 
 	provider := opts.Provider
 	if provider == nil {
-		provider = collector.NewK8sSnapshotProvider(k8sC, metricsSource, opts.WarmupTimeout)
+		k8sProv := collector.NewK8sSnapshotProvider(k8sC, metricsSource, opts.WarmupTimeout)
+		k8sProv.SetSkipMetricsWarmup(opts.SkipMetricsWarmup)
+		provider = k8sProv
 	}
 
 	initialMetricsHealthy := false

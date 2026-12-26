@@ -99,8 +99,9 @@ func (a *App) Run(ctx context.Context) error {
 	} else {
 		var err error
 		live, err = apprt.NewLiveRuntime(a.k8sC, a.metricsSource, apprt.LiveOptions{
-			PollInterval:  a.opts.PollInterval,
-			WarmupTimeout: a.opts.WarmupTimeout,
+			PollInterval:      a.opts.PollInterval,
+			WarmupTimeout:     a.opts.WarmupTimeout,
+			SkipMetricsWarmup: a.opts.Prefill <= 0,
 			OnSnapshot: func(snap *snapshot.Snapshot) {
 				a.send(SnapshotMsg{Snapshot: snap})
 			},

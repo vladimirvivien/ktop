@@ -21,10 +21,11 @@ type WarmupWaiter interface {
 // K8sSnapshotProvider implements SnapshotProvider on top of *k8s.Client and
 // an optional metrics.MetricsSource.
 type K8sSnapshotProvider struct {
-	k8sC          *k8s.Client
-	metricsSource metrics.MetricsSource
-	warmupTimeout time.Duration
-	builder       *snapshot.Builder
+	k8sC              *k8s.Client
+	metricsSource     metrics.MetricsSource
+	warmupTimeout     time.Duration
+	skipMetricsWarmup bool
+	builder           *snapshot.Builder
 }
 
 // NewK8sSnapshotProvider constructs a synchronous snapshot provider backed by k8sC.
@@ -35,6 +36,13 @@ func NewK8sSnapshotProvider(k8sC *k8s.Client, metricsSource metrics.MetricsSourc
 		warmupTimeout: warmupTimeout,
 		builder:       snapshot.NewBuilder(),
 	}
+}
+
+// SetSkipMetricsWarmup configures WaitReady to return right after informer cache
+// sync without blocking for initial Prometheus scrape cycles (used by interactive
+// TUI mode when --prefill=0 so the dashboard opens immediately).
+func (p *K8sSnapshotProvider) SetSkipMetricsWarmup(skip bool) {
+	p.skipMetricsWarmup = skip
 }
 
 // WaitReady starts Kubernetes informers and waits for core caches to sync, then
@@ -54,12 +62,37 @@ func (p *K8sSnapshotProvider) WaitReady(ctx context.Context) error {
 		return err
 	}
 
-	if p.metricsSource != nil {
+	if !p.skipMetricsWarmup && p.metricsSource != nil {
 		if waiter, ok := p.metricsSource.(WarmupWaiter); ok {
 			if err := waiter.WaitForWarmup(ctx); err != nil {
 				return fmt.Errorf("waiting for metrics warmup: %w", err)
 			}
 		}
+	}
+
+	if p.skipMetricsWarmup {
+		// Fire initial KSM/SLI scrapes asynchronously so interactive startup is instant.
+		go func() {
+			enrichCtx, enrichCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+			defer enrichCancel()
+			var wg sync.WaitGroup
+			if ksmCol := ctrl.KSMCollector(); ksmCol != nil && ksmCol.Enabled() {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					ksmCol.ScrapeOnce(enrichCtx)
+				}()
+			}
+			if sliCol := ctrl.SLICollector(); sliCol != nil {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					sliCol.ScrapeOnce(enrichCtx)
+				}()
+			}
+			wg.Wait()
+		}()
+		return nil
 	}
 
 	// Best-effort initial KSM and SLI/Probe scrape (bounded, silent on error)
