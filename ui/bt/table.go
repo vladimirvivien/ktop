@@ -23,14 +23,15 @@ type TableRow struct {
 
 // TableOpts controls visual rendering of a DataTable inside a panel body.
 type TableOpts struct {
-	Width       int
-	Height      int
-	Selected    int
-	Focused     bool
-	SortCol     int // -1 for none
-	SortAsc     bool
-	EmptyText   string
-	FilterQuery string
+	Width         int
+	Height        int
+	Selected      int
+	Focused       bool
+	SortCol       int // -1 for none
+	SortAsc       bool
+	CompactHeader bool // omits the horizontal divider line below headers for dense panels
+	EmptyText     string
+	FilterQuery   string
 }
 
 // RenderTable renders a responsive, scrollable, sortable data table sized strictly
@@ -74,7 +75,7 @@ func RenderTable(theme Theme, cols []TableColumn, rows []TableRow, opts TableOpt
 
 	lines := make([]string, 0, h)
 	lines = append(lines, headerLine)
-	if h >= 3 {
+	if h >= 3 && !opts.CompactHeader {
 		lines = append(lines, dividerLine)
 	}
 
@@ -169,7 +170,7 @@ func selectVisibleColumns(cols []TableColumn, totalW int) []int {
 				if len(indices) > 0 {
 					minSum += 2 // inter-column gap
 				}
-				minSum += max(4, c.Width)
+				minSum += max(2, c.Width)
 				indices = append(indices, i)
 			}
 		}
@@ -188,7 +189,7 @@ func computeColumnWidths(visible []int, cols []TableColumn, totalW int) []int {
 		if vi > 0 {
 			used += 2
 		}
-		widths[vi] = max(4, cols[colIdx].Width)
+		widths[vi] = max(2, cols[colIdx].Width)
 		used += widths[vi]
 		totalFlex += cols[colIdx].FlexWeight
 	}

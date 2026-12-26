@@ -4,6 +4,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
@@ -200,22 +201,38 @@ func TestOverviewPage_TriageOrderAndLeadingEdgeSpring(t *testing.T) {
 			idxHeader, idxHealth, idxPSI, idxHotspots, idxNet)
 	}
 
-	// Verify 'y' toggles auto-scale Y-axis cleanly and spinner activates on fresh sparse history.
+	// Verify Hotspots renders as an aligned table with headers.
+	if !strings.Contains(view, "RESOURCE") || !strings.Contains(view, "LOAD / ISSUE") {
+		t.Fatal("expected Hotspots panel to render DataTable column headers")
+	}
+
+	// Verify live Overview has zero background spinner ticks (no chart stutter).
+	if m.needsSpinner() {
+		t.Fatal("expected live Overview to have spinner disabled once past splash")
+	}
+
+	// Verify --prefill holds on the splash page with spinner, and Enter skips immediately.
 	m.Update(tea.KeyPressMsg{Text: "y"})
 	freshHist := history.NewStore(history.DefaultMaxSamples)
-	freshModel := NewRootModel(RootConfig{
+	splashModel := NewRootModel(RootConfig{
 		ThemePreset: bt.ThemeDark,
 		ColorMode:   itheme.ColorModeTrueColor,
+		Prefill:     15 * time.Second,
 		Animations:  true,
 		History:     freshHist,
 		InitialSnap: m.snap,
 	})
-	freshModel.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
-	if !freshModel.needsSpinner() {
-		t.Fatal("expected spinner to be active while history buffer has not yet filled the time window")
+	splashModel.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	if !splashModel.inSplash() || !splashModel.needsSpinner() {
+		t.Fatal("expected splash screen + spinner to be active during --prefill")
 	}
-	if !strings.Contains(ansi.Strip(freshModel.View().Content), spinnerFrames[0]) {
-		t.Fatal("expected braille spinner glyph in warming chart X-axis")
+	splashView := ansi.Strip(splashModel.View().Content)
+	if !strings.Contains(splashView, "Pre-filling chart telemetry") || !strings.Contains(splashView, splashSpinnerFrames[0]) {
+		t.Fatalf("expected prefill progress and spinner on splash screen, got:\n%s", splashView)
+	}
+	splashModel.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if splashModel.inSplash() || splashModel.needsSpinner() {
+		t.Fatal("expected Enter to skip --prefill splash immediately and stop spinner")
 	}
 
 	// Trigger a large CPU jump and verify harmonica leading-edge animation activates and settles.

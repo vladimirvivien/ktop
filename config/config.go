@@ -83,8 +83,25 @@ type UIConfig struct {
 	Theme       string           `json:"theme,omitempty" yaml:"theme,omitempty"`
 	ColorMode   string           `json:"color_mode,omitempty" yaml:"color_mode,omitempty"`
 	DefaultPage string           `json:"default_page,omitempty" yaml:"default_page,omitempty"`
+	Prefill     string           `json:"prefill,omitempty" yaml:"prefill,omitempty"`
 	Animations  *bool            `json:"animations,omitempty" yaml:"animations,omitempty"`
 	Overview    OverviewUIConfig `json:"overview" yaml:"overview"`
+}
+
+// ParsePrefill parses a prefill duration string (e.g. "0s", "15s") for startup chart pre-buffering.
+func ParsePrefill(raw string) (time.Duration, error) {
+	v := strings.TrimSpace(raw)
+	if v == "" || v == "0" {
+		return 0, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, fmt.Errorf("invalid prefill duration %q: %w", raw, err)
+	}
+	if d < 0 {
+		return 0, fmt.Errorf("invalid prefill duration %q: must be >= 0", raw)
+	}
+	return d, nil
 }
 
 // AnimationsEnabled reports whether smooth meter animations are enabled (default true).

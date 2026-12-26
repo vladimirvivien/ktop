@@ -77,6 +77,7 @@ type ktopCmdOptions struct {
 	theme     string
 	colorMode string
 	uiEngine  string
+	prefill   time.Duration
 	demoMode  bool
 
 	// Logging configuration
@@ -135,6 +136,7 @@ func NewKtopCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.colorMode, "color-mode", "auto", "Terminal color depth override (auto, truecolor, 256, 16, none)")
 	cmd.Flags().StringVar(&o.page, "page", "overview", "Initial TUI page to display (overview, workloads, storage, network, events, devices; v2 also supports nodes, pods)")
 	cmd.Flags().StringVar(&o.uiEngine, "ui", "v1", "TUI renderer engine: v1 (default) or v2")
+	cmd.Flags().DurationVar(&o.prefill, "prefill", 0, "Collect telemetry history behind the startup splash before showing the TUI (e.g., 15s)")
 	cmd.Flags().BoolVar(&o.demoMode, "demo", false, "Run --ui=v2 with synthetic live telemetry (no cluster required)")
 
 	// Headless / non-interactive flags
@@ -393,6 +395,18 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 	}
 	o.page = normalizedPage
 
+	if o.prefill < 0 {
+		return WrapExitError(ExitInvalidFlags, fmt.Errorf("invalid --prefill %v: must be >= 0", o.prefill))
+	}
+	if !c.Flags().Changed("prefill") && appConfig != nil && appConfig.UI.Prefill != "" {
+		parsedPrefill, err := config.ParsePrefill(appConfig.UI.Prefill)
+		if err != nil {
+			slog.Error("invalid ui.prefill", "value", appConfig.UI.Prefill, "error", err)
+			return WrapExitError(ExitInvalidFlags, err)
+		}
+		o.prefill = parsedPrefill
+	}
+
 	if o.demoMode && o.uiEngine != "v2" {
 		return WrapExitError(ExitInvalidFlags, fmt.Errorf("--demo requires --ui=v2"))
 	}
@@ -408,6 +422,7 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			ColorMode:   o.colorMode,
 			InitialPage: o.page,
 			Namespace:   "all",
+			Prefill:     o.prefill,
 			Animations:  animationsEnabled,
 			DemoMode:    true,
 		})
@@ -532,6 +547,7 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			ColorMode:     o.colorMode,
 			InitialPage:   o.page,
 			Namespace:     nsLabel,
+			Prefill:       o.prefill,
 			Animations:    animationsEnabled,
 			WarmupTimeout: warmupTimeout,
 		})

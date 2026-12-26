@@ -24,6 +24,7 @@ type RootConfig struct {
 	ClusterUser    string
 	Namespace      string
 	MetricsHealthy bool
+	Prefill        time.Duration
 	Animations     bool
 	DemoMode       bool
 	History        *history.Store
@@ -31,6 +32,8 @@ type RootConfig struct {
 	YAML           YAMLResolver
 	OnReconnect    func()
 }
+
+var splashSpinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
 
 // RootModel is the top-level Bubble Tea v2 model owning global chrome, tab routing,
 // theme resolution, toast notifications, and the shared floating InspectorModal.
@@ -57,6 +60,11 @@ type RootModel struct {
 	lastErr    error
 	apiState   health.APIState
 
+	prefill        time.Duration
+	prefillStart   time.Time
+	prefillSamples int
+	prefillDone    bool
+
 	snap    *snapshot.Snapshot
 	history *history.Store
 
@@ -71,6 +79,7 @@ type RootModel struct {
 	mouseEnabled  bool
 	animating     bool
 	spinnerActive bool
+	spinnerFrame  int
 }
 
 // NewRootModel constructs a RootModel with the 8 canonical tabs registered.
@@ -113,6 +122,8 @@ func NewRootModel(cfg RootConfig) *RootModel {
 		clusterUser:    cfg.ClusterUser,
 		namespace:      cfg.Namespace,
 		metricsHealthy: cfg.MetricsHealthy,
+		prefill:        cfg.Prefill,
+		prefillDone:    cfg.Prefill <= 0,
 		statusText:     "Connecting to cluster...",
 		apiState:       health.APIHealthy,
 		history:        cfg.History,
@@ -126,6 +137,10 @@ func NewRootModel(cfg RootConfig) *RootModel {
 		m.selectPageByID(cfg.InitialPage)
 	}
 	if cfg.InitialSnap != nil {
+		if m.prefill > 0 && m.prefillStart.IsZero() {
+			m.prefillStart = time.Now()
+			m.prefillSamples = 1
+		}
 		m.applySnapshot(cfg.InitialSnap, false)
 	}
 	return m
@@ -220,7 +235,16 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.Snapshot != nil {
 			m.statusText = ""
 			m.lastErr = nil
-			shouldAnimate := m.animations && !m.theme.Monochrome
+			if m.prefill > 0 && !m.prefillDone {
+				if m.prefillStart.IsZero() {
+					m.prefillStart = time.Now()
+				}
+				m.prefillSamples++
+				if time.Since(m.prefillStart) >= m.prefill {
+					m.prefillDone = true
+				}
+			}
+			shouldAnimate := m.animations && !m.theme.Monochrome && !m.inSplash()
 			m.applySnapshot(msg.Snapshot, shouldAnimate)
 			var cmds []tea.Cmd
 			if shouldAnimate && m.anyAnimationsActive() && !m.animating {
@@ -238,11 +262,14 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case spinnerTickMsg:
+		if m.prefill > 0 && !m.prefillDone && !m.prefillStart.IsZero() && time.Since(m.prefillStart) >= m.prefill {
+			m.prefillDone = true
+		}
 		if !m.needsSpinner() {
 			m.spinnerActive = false
 			return m, nil
 		}
-		m.stepSpinner()
+		m.spinnerFrame = (m.spinnerFrame + 1) % len(splashSpinnerFrames)
 		return m, scheduleSpinnerTick()
 
 	case animTickMsg:
@@ -281,6 +308,21 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 
 	if k == "ctrl+c" {
 		return m, tea.Quit
+	}
+
+	// Allow skipping an active --prefill splash screen immediately with Enter or Space.
+	if m.inSplash() {
+		switch k {
+		case "q":
+			return m, tea.Quit
+		case "enter", " ":
+			if m.snap != nil {
+				m.prefillDone = true
+				m.spinnerActive = false
+			}
+			return m, nil
+		}
+		return m, nil
 	}
 
 	if m.inspector != nil {
@@ -507,24 +549,12 @@ func scheduleSpinnerTick() tea.Cmd {
 	})
 }
 
-func (m *RootModel) needsSpinner() bool {
-	if !m.animations || m.theme.Monochrome {
-		return false
-	}
-	for _, p := range m.pages {
-		if ov, ok := p.(*OverviewPage); ok && ov.IsBuffering(m.history) {
-			return true
-		}
-	}
-	return false
+func (m *RootModel) inSplash() bool {
+	return m.snap == nil || (m.prefill > 0 && !m.prefillDone)
 }
 
-func (m *RootModel) stepSpinner() {
-	for _, p := range m.pages {
-		if ov, ok := p.(*OverviewPage); ok {
-			ov.StepSpinner()
-		}
-	}
+func (m *RootModel) needsSpinner() bool {
+	return m.inSplash() && m.animations && !m.theme.Monochrome
 }
 
 // View renders the Bubble Tea v2 screen.
@@ -565,7 +595,7 @@ func (m *RootModel) renderBase(w, h int) string {
 	availH := max(1, h-3)
 
 	var body string
-	if m.snap == nil {
+	if m.inSplash() {
 		body = m.renderLoadingState(w, availH)
 	} else if page := m.activePage(); page != nil {
 		body = page.View(m.theme, w, availH, m.snap, m.history)
@@ -626,20 +656,51 @@ func (m *RootModel) infoHeaderOpts() bt.InfoHeaderOpts {
 }
 
 func (m *RootModel) renderLoadingState(w, availH int) string {
-	msg := m.statusText
-	if msg == "" {
-		msg = "Waiting for cluster telemetry..."
+	spin := splashSpinnerFrames[m.spinnerFrame]
+	if m.theme.Monochrome || !m.animations {
+		spin = "●"
 	}
+
+	var lines []string
+	lines = append(lines, "")
+
 	if m.lastErr != nil {
-		msg = "✕ " + m.lastErr.Error()
+		lines = append(lines, "  "+m.theme.StyleFG(m.theme.Crit).Bold(true).Render("✕")+" "+m.theme.StyleFG(m.theme.Text).Render(m.lastErr.Error()))
+	} else if m.snap != nil && m.prefill > 0 && !m.prefillDone {
+		elapsed := time.Since(m.prefillStart)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		ratio := safeRatio(elapsed.Seconds(), m.prefill.Seconds())
+		barW := clampInt(w-24, 16, 44)
+		lines = append(lines,
+			"  "+m.theme.StyleFG(m.theme.Accent).Bold(true).Render(spin)+" "+
+				m.theme.StyleFG(m.theme.Text).Bold(true).Render(fmt.Sprintf("Pre-filling chart telemetry... %d sample(s) (%ds / %ds)",
+					m.prefillSamples, int(elapsed.Seconds()), int(m.prefill.Seconds()))),
+			"",
+			"  "+bt.RenderMeter(m.theme, ratio, barW, false, m.theme.Accent)+
+				" "+m.theme.StyleFG(m.theme.Muted).Render(fmt.Sprintf("%3.0f%%", ratio*100)),
+			"",
+			"  "+m.theme.StyleFG(m.theme.Subtle).Render("Press Enter or Space to open dashboard immediately · q to quit"),
+		)
+	} else {
+		msg := m.statusText
+		if msg == "" {
+			msg = "Syncing Kubernetes informers & warming metrics..."
+		}
+		lines = append(lines,
+			"  "+m.theme.StyleFG(m.theme.Accent).Bold(true).Render(spin)+" "+m.theme.StyleFG(m.theme.Text).Render(msg),
+			"",
+			"  "+m.theme.StyleFG(m.theme.Subtle).Render("Collecting initial cluster metrics · press q to quit"),
+		)
 	}
-	content := "\n  " + m.theme.StyleFG(m.theme.Accent).Bold(true).Render("●") + " " + m.theme.StyleFG(m.theme.Text).Render(msg)
+
 	return bt.RenderPanel(m.theme, bt.PanelOpts{
 		Title:   "ktop · Starting",
 		Width:   w,
 		Height:  availH,
 		Focused: true,
-	}, content)
+	}, strings.Join(lines, "\n"))
 }
 
 func (m *RootModel) renderRightNote() string {

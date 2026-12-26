@@ -349,3 +349,33 @@ func TestNewKtopCmd_UIEngineFlagAndPageValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestNewKtopCmd_PrefillValidation(t *testing.T) {
+	t.Run("negative prefill flag fails fast", func(t *testing.T) {
+		t.Setenv(userdir.EnvVar, t.TempDir())
+		c := NewKtopCmd()
+		c.SetArgs([]string{"--ui=v2", "--prefill=-5s"})
+		err := c.Execute()
+		if err == nil || !strings.Contains(err.Error(), "invalid --prefill") {
+			t.Fatalf("expected invalid --prefill error, got: %v", err)
+		}
+		if got := ExitCode(err); got != ExitInvalidFlags {
+			t.Fatalf("ExitCode(%v) = %d, want %d", err, got, ExitInvalidFlags)
+		}
+	})
+
+	t.Run("invalid ui.prefill in config fails fast", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Setenv(userdir.EnvVar, tmpDir)
+		cfgPath := filepath.Join(tmpDir, config.ConfigFileName)
+		if err := os.WriteFile(cfgPath, []byte("ui:\n  prefill: notaduration\n"), 0o600); err != nil {
+			t.Fatalf("write config file: %v", err)
+		}
+		c := NewKtopCmd()
+		c.SetArgs([]string{"--ui=v2"})
+		err := c.Execute()
+		if err == nil || !strings.Contains(err.Error(), "invalid prefill") {
+			t.Fatalf("expected invalid prefill config error, got: %v", err)
+		}
+	})
+}

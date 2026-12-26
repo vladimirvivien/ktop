@@ -847,3 +847,18 @@ func TestUIEngineAndAnimationsConfig(t *testing.T) {
 		t.Fatalf("NormalizePageForUI(pods, v2) = (%q, %v), want (pods, nil)", got, err)
 	}
 }
+
+func TestParsePrefill(t *testing.T) {
+	if d, err := ParsePrefill(""); err != nil || d != 0 {
+		t.Fatalf("ParsePrefill('') = (%v, %v), want (0, nil)", d, err)
+	}
+	if d, err := ParsePrefill("15s"); err != nil || d != 15*time.Second {
+		t.Fatalf("ParsePrefill('15s') = (%v, %v), want (15s, nil)", d, err)
+	}
+	if _, err := ParsePrefill("-5s"); err == nil {
+		t.Fatal("expected error for negative prefill")
+	}
+	if _, err := ParsePrefill("bogus"); err == nil {
+		t.Fatal("expected error for invalid prefill duration")
+	}
+}

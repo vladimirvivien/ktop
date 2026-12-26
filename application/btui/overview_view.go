@@ -52,8 +52,6 @@ var overviewTimeWindows = []struct {
 	{label: "1h", dur: 60 * time.Minute},
 }
 
-var spinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
-
 const doubleClickWindow = 450 * time.Millisecond
 
 type overviewLayout struct {
@@ -69,15 +67,14 @@ type overviewLayout struct {
 
 // OverviewPage renders the [1] Overview Grafana/btop-style live Telemetry Wall:
 // Row 1: Cluster Summary (Health + Signals left | aligned Nodes/Pods/Workloads right)
-// Row 2: Kernel Pressure (PSI & CFS) | Hotspots (triage first, scrollable)
+// Row 2: Kernel Pressure (PSI & CFS) | Hotspots DataTable (triage first, scrollable)
 // Row 3: CPU | Memory thermal braille area graphs (auto-Y + req reference line + spring leading edge)
-// Row 4: Network I/O | Disk I/O mirrored braille graphs (centerline + peak scale; auto-collapses if unavailable)
+// Row 4: Network I/O | Disk I/O mirrored braille graphs (independent RX/TX & RD/WR scaling)
 type OverviewPage struct {
-	windowIdx    int
-	nodeOverlay  bool
-	autoScaleY   bool
-	focus        overviewFocus
-	spinnerFrame int
+	windowIdx   int
+	nodeOverlay bool
+	autoScaleY  bool
+	focus       overviewFocus
 
 	hotspots   []hotspotItem
 	hotspotIdx int
@@ -129,30 +126,6 @@ func (p *OverviewPage) ID() string         { return "overview" }
 func (p *OverviewPage) Title() string      { return "Overview" }
 func (p *OverviewPage) ShortTitle() string { return "Ovw" }
 func (p *OverviewPage) Key() string        { return "1" }
-
-// IsBuffering reports whether the history buffer has not yet filled the selected time window.
-func (p *OverviewPage) IsBuffering(hist *history.Store) bool {
-	if hist == nil {
-		return true
-	}
-	win := overviewTimeWindows[p.windowIdx].dur
-	return hist.Span() < win*85/100
-}
-
-// StepSpinner advances the history-fill braille spinner by one frame.
-func (p *OverviewPage) StepSpinner() {
-	p.spinnerFrame = (p.spinnerFrame + 1) % len(spinnerFrames)
-}
-
-func (p *OverviewPage) spinnerGlyph(theme bt.Theme, hist *history.Store) string {
-	if !p.IsBuffering(hist) {
-		return ""
-	}
-	if theme.Monochrome {
-		return "…"
-	}
-	return spinnerFrames[p.spinnerFrame]
-}
 
 func (p *OverviewPage) allGauges() []*bt.SmoothGauge {
 	return []*bt.SmoothGauge{
@@ -293,11 +266,12 @@ func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
 		p.focus = focusPSI
 	case lay.hotRect.Contains(x, y):
 		p.focus = focusHotspots
-		maxRows := max(1, lay.hotRect.H-2)
-		start := p.hotspotScrollStart(maxRows)
-		relRow := y - lay.hotRect.Y - 1 // inside top border
+		// CompactHeader table occupies row 0 inside border, so data rows start at relY >= 2.
+		bodyH := max(1, lay.hotRect.H-3)
+		start := p.hotspotScrollStart(bodyH)
+		relRow := y - lay.hotRect.Y - 2
 		rowIdx := start + relRow
-		if relRow >= 0 && relRow < maxRows && rowIdx >= 0 && rowIdx < len(p.hotspots) {
+		if relRow >= 0 && relRow < bodyH && rowIdx >= 0 && rowIdx < len(p.hotspots) {
 			targetKey := fmt.Sprintf("hot:%d:%s/%s", rowIdx, p.hotspots[rowIdx].namespace, p.hotspots[rowIdx].name)
 			now := time.Now()
 			isDouble := targetKey == p.lastClickTarget && now.Sub(p.lastClickAt) <= doubleClickWindow
@@ -387,7 +361,7 @@ func (p *OverviewPage) computeLayout(w, availH int) overviewLayout {
 	rightW := w - leftW
 
 	row1H := 5 // Exact 3 inner rows + 2 borders: zero clipping, maximum graph room
-	row2H := 6 // Exact 4 inner rows + 2 borders: zero blank rows in PSI, scrollable Hotspots
+	row2H := 7 // 5 inner rows + 2 borders: 1 compact header + 4 Hotspots rows / 4 PSI + 1 status row
 	remH := max(6, availH-row1H-row2H)
 
 	if p.hasNetDisk {
@@ -423,15 +397,14 @@ func (p *OverviewPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, h
 		series = hist.Extract(win.dur, 4)
 	}
 	series = p.applySpringLeadingEdge(series)
-	spin := p.spinnerGlyph(theme, hist)
 
 	lay := p.computeLayout(w, h)
 	if lay.singleCol {
 		return strings.Join([]string{
 			p.renderSummaryPanel(theme, lay.summaryRect.W, lay.summaryRect.H, snap),
 			p.renderHotspotsPanel(theme, lay.hotRect.W, lay.hotRect.H),
-			p.renderCPUPanel(theme, lay.cpuRect.W, lay.cpuRect.H, snap, series, spin),
-			p.renderMemPanel(theme, lay.memRect.W, lay.memRect.H, snap, series, spin),
+			p.renderCPUPanel(theme, lay.cpuRect.W, lay.cpuRect.H, snap, series),
+			p.renderMemPanel(theme, lay.memRect.W, lay.memRect.H, snap, series),
 		}, "\n")
 	}
 
@@ -442,15 +415,15 @@ func (p *OverviewPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, h
 			p.renderHotspotsPanel(theme, lay.hotRect.W, lay.hotRect.H),
 		),
 		lipgloss.JoinHorizontal(lipgloss.Top,
-			p.renderCPUPanel(theme, lay.cpuRect.W, lay.cpuRect.H, snap, series, spin),
-			p.renderMemPanel(theme, lay.memRect.W, lay.memRect.H, snap, series, spin),
+			p.renderCPUPanel(theme, lay.cpuRect.W, lay.cpuRect.H, snap, series),
+			p.renderMemPanel(theme, lay.memRect.W, lay.memRect.H, snap, series),
 		),
 	}
 
 	if p.hasNetDisk && lay.netRect.H > 0 {
 		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top,
-			p.renderNetPanel(theme, lay.netRect.W, lay.netRect.H, snap, series, spin),
-			p.renderDiskPanel(theme, lay.diskRect.W, lay.diskRect.H, snap, series, spin),
+			p.renderNetPanel(theme, lay.netRect.W, lay.netRect.H, snap, series),
+			p.renderDiskPanel(theme, lay.diskRect.W, lay.diskRect.H, snap, series),
 		))
 	}
 
@@ -644,7 +617,7 @@ func choosePercentCeiling(peak, req float64, auto bool) float64 {
 	}
 }
 
-func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet, spin string) string {
+func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
 	s := snap.Summary
 	cpuPct := p.gChartCPU.Value()
 	reqPct := safeRatio(float64(s.RequestedCPUMillis), float64(s.AllocatableCPUMillis)) * 100
@@ -666,10 +639,6 @@ func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.S
 	}
 
 	maxY := choosePercentCeiling(math.Max(series.PeakCPU, cpuPct), reqPct, p.autoScaleY && len(overlays) == 0)
-	xStart := win.label
-	if spin != "" {
-		xStart = spin + " " + win.label
-	}
 
 	chart := bt.RenderAreaChart(theme, series.CPU, bt.AreaChartOpts{
 		Width:        max(10, w-2),
@@ -678,7 +647,7 @@ func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.S
 		YTopLabel:    fmt.Sprintf("%.0f%%", maxY),
 		YMidLabel:    fmt.Sprintf("%.0f%%", maxY/2),
 		YBotLabel:    "0%",
-		XStartLabel:  xStart,
+		XStartLabel:  win.label,
 		XEndLabel:    "now",
 		ShowGrid:     true,
 		RefLineValue: reqPct,
@@ -704,7 +673,7 @@ func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.S
 	}, chart)
 }
 
-func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet, spin string) string {
+func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
 	s := snap.Summary
 	memPct := p.gChartMem.Value()
 	reqPct := safeRatio(float64(s.RequestedMemoryBytes), float64(s.AllocatableMemoryBytes)) * 100
@@ -722,10 +691,6 @@ func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.S
 	}
 
 	maxY := choosePercentCeiling(math.Max(series.PeakMem, memPct), reqPct, p.autoScaleY && len(overlays) == 0)
-	xStart := win.label
-	if spin != "" {
-		xStart = spin + " " + win.label
-	}
 
 	chart := bt.RenderAreaChart(theme, series.Mem, bt.AreaChartOpts{
 		Width:        max(10, w-2),
@@ -734,7 +699,7 @@ func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.S
 		YTopLabel:    fmt.Sprintf("%.0f%%", maxY),
 		YMidLabel:    fmt.Sprintf("%.0f%%", maxY/2),
 		YBotLabel:    "0%",
-		XStartLabel:  xStart,
+		XStartLabel:  win.label,
 		XEndLabel:    "now",
 		ShowGrid:     true,
 		RefLineValue: reqPct,
@@ -756,22 +721,20 @@ func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.S
 	}, chart)
 }
 
-func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet, spin string) string {
-	netPeak := math.Max(series.PeakRx, series.PeakTx)
-	scaleLbl := ""
-	if netPeak > 0 {
-		scaleLbl = format.BytesRate(netPeak)
-	}
+func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
+	rxPeak := math.Max(series.PeakRx, p.gChartNetRx.Value())
+	txPeak := math.Max(series.PeakTx, p.gChartNetTx.Value())
 	chart := bt.RenderMirrorChart(theme, series.NetRx, series.NetTx, bt.MirrorChartOpts{
-		Width:          max(10, w-2),
-		Height:         max(2, h-2),
-		TopLabel:       "RX",
-		BottomLabel:    "TX",
-		TopColor:       theme.RxColor,
-		BottomColor:    theme.TxColor,
-		ShowCenterline: true,
-		ScaleLabel:     scaleLbl,
-		SpinnerPrefix:  spin,
+		Width:            max(10, w-2),
+		Height:           max(2, h-2),
+		TopLabel:         "RX",
+		BottomLabel:      "TX",
+		TopColor:         theme.RxColor,
+		BottomColor:      theme.TxColor,
+		ShowCenterline:   true,
+		TopScaleLabel:    format.BytesRate(math.Max(rxPeak, 1024)),
+		BottomScaleLabel: format.BytesRate(math.Max(txPeak, 1024)),
+		MinScale:         1024,
 	})
 	footerRight := ""
 	if snap.Network != nil && (snap.Network.Summary.DropsPerSec > 0 || snap.Network.Summary.ErrorsPerSec > 0) {
@@ -780,30 +743,28 @@ func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.S
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:       "Network I/O",
 		RightTitle:  fmt.Sprintf("↓%s  ↑%s", format.BytesRate(p.gChartNetRx.Value()), format.BytesRate(p.gChartNetTx.Value())),
-		FooterLeft:  fmt.Sprintf("peak ↓%s ↑%s", format.BytesRate(series.PeakRx), format.BytesRate(series.PeakTx)),
+		FooterLeft:  fmt.Sprintf("peak ↓%s ↑%s", format.BytesRate(rxPeak), format.BytesRate(txPeak)),
 		FooterRight: footerRight,
 		Width:       w,
 		Height:      h,
 	}, chart)
 }
 
-func (p *OverviewPage) renderDiskPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet, spin string) string {
+func (p *OverviewPage) renderDiskPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
 	s := snap.Summary
-	diskPeak := math.Max(series.PeakRd, series.PeakWr)
-	scaleLbl := ""
-	if diskPeak > 0 {
-		scaleLbl = format.BytesRate(diskPeak)
-	}
+	rdPeak := math.Max(series.PeakRd, p.gChartDiskRd.Value())
+	wrPeak := math.Max(series.PeakWr, p.gChartDiskWr.Value())
 	chart := bt.RenderMirrorChart(theme, series.DiskRd, series.DiskWr, bt.MirrorChartOpts{
-		Width:          max(10, w-2),
-		Height:         max(2, h-2),
-		TopLabel:       "RD",
-		BottomLabel:    "WR",
-		TopColor:       theme.DiskRead,
-		BottomColor:    theme.DiskWrite,
-		ShowCenterline: true,
-		ScaleLabel:     scaleLbl,
-		SpinnerPrefix:  spin,
+		Width:            max(10, w-2),
+		Height:           max(2, h-2),
+		TopLabel:         "RD",
+		BottomLabel:      "WR",
+		TopColor:         theme.DiskRead,
+		BottomColor:      theme.DiskWrite,
+		ShowCenterline:   true,
+		TopScaleLabel:    format.BytesRate(math.Max(rdPeak, 1024)),
+		BottomScaleLabel: format.BytesRate(math.Max(wrPeak, 1024)),
+		MinScale:         1024,
 	})
 	footerRight := ""
 	if snap.Storage != nil && snap.Storage.Summary.HighFillCount > 0 {
@@ -821,11 +782,16 @@ func (p *OverviewPage) renderDiskPanel(theme bt.Theme, w, h int, snap *snapshot.
 
 func (p *OverviewPage) renderPSIPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
 	barW := clampInt(w-32, 8, 22)
+	condStatus := theme.StyleFG(theme.OK).Render("● none")
+	if snap.Summary.NodePressureCount > 0 {
+		condStatus = theme.StyleFG(theme.Warn).Bold(true).Render(fmt.Sprintf("▲ %d node(s)", snap.Summary.NodePressureCount))
+	}
 	rows := []string{
 		p.renderPressureRow(theme, "CPU Stall", p.gCPUStall.Value(), barW, 5, 15),
 		p.renderPressureRow(theme, "MEM Stall", p.gMemStall.Value(), barW, 3, 10),
 		p.renderPressureRow(theme, "I/O Stall", p.gIOStall.Value(), barW, 5, 15),
 		p.renderPressureRow(theme, "CFS Throt", p.gCFSThrot.Value(), barW, 10, 25),
+		fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-10s", "Conditions")), condStatus),
 	}
 
 	nodeCount := snap.Summary.NodesCount
@@ -833,19 +799,14 @@ func (p *OverviewPage) renderPSIPanel(theme bt.Theme, w, h int, snap *snapshot.S
 	if nodeCount == 1 {
 		nodeLbl = "1 node"
 	}
-	pressuresLbl := "pressures: none"
-	if snap.Summary.NodePressureCount > 0 {
-		pressuresLbl = fmt.Sprintf("pressures: %d", snap.Summary.NodePressureCount)
-	}
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:       "Kernel Pressure (PSI & CFS)",
-		RightTitle:  nodeLbl,
-		FooterLeft:  "scale 0-25%",
-		FooterRight: pressuresLbl,
-		Width:       w,
-		Height:      h,
-		Focused:     p.focus == focusPSI,
+		Title:      "Kernel Pressure (PSI & CFS)",
+		RightTitle: nodeLbl,
+		FooterLeft: "scale 0-25%",
+		Width:      w,
+		Height:     h,
+		Focused:    p.focus == focusPSI,
 	}, strings.Join(rows, "\n"))
 }
 
@@ -868,29 +829,18 @@ func (p *OverviewPage) renderPressureRow(theme bt.Theme, label string, ratio flo
 }
 
 func (p *OverviewPage) renderHotspotsPanel(theme bt.Theme, w, h int) string {
-	innerW := max(10, w-2)
-	maxRows := max(1, h-2)
+	innerW := max(16, w-2)
+	innerH := max(2, h-2)
 
-	if len(p.hotspots) == 0 {
-		return bt.RenderPanel(theme, bt.PanelOpts{
-			Title:   "Hotspots (Enter to inspect)",
-			Width:   w,
-			Height:  h,
-			Focused: p.focus == focusHotspots,
-		}, " "+theme.StyleFG(theme.Muted).Render("No active hotspots"))
+	cols := []bt.TableColumn{
+		{Title: "ST", Width: 2, Priority: 0},
+		{Title: "RESOURCE", Width: 16, FlexWeight: 2, Priority: 0},
+		{Title: "NS", Width: 11, Priority: 1},
+		{Title: "LOAD / ISSUE", Width: 15, AlignRight: true, Priority: 0},
 	}
 
-	start := p.hotspotScrollStart(maxRows)
-	end := min(len(p.hotspots), start+maxRows)
-
-	detailBudget := 16
-	nameBudget := clampInt(innerW-detailBudget-7, 14, 34)
-
-	var lines []string
-	for i := start; i < end; i++ {
-		item := p.hotspots[i]
-		selected := i == p.hotspotIdx && p.focus == focusHotspots
-
+	rows := make([]bt.TableRow, 0, len(p.hotspots))
+	for _, item := range p.hotspots {
 		glyph := "●"
 		col := theme.OK
 		switch item.severity {
@@ -905,33 +855,42 @@ func (p *OverviewPage) renderHotspotsPanel(theme bt.Theme, w, h int) string {
 			col = theme.Accent
 		}
 
-		label := format.Truncate(item.name, nameBudget)
-		det := format.Truncate(item.detail, detailBudget)
-
-		if selected {
-			raw := fmt.Sprintf("▸ %s %-*s %*s", glyph, nameBudget, label, detailBudget, det)
-			selStyle := lipgloss.NewStyle().Bold(true)
-			if theme.Monochrome {
-				selStyle = selStyle.Reverse(true)
-			} else {
-				selStyle = selStyle.Background(theme.SelectBg).Foreground(theme.SelectFg)
-			}
-			lines = append(lines, selStyle.Render(bt.FitLine(raw, innerW)))
-		} else {
-			line := fmt.Sprintf("  %s %s %s",
-				theme.StyleFG(col).Bold(item.severity >= 2).Render(glyph),
-				theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-*s", nameBudget, label)),
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%*s", detailBudget, det)),
-			)
-			lines = append(lines, bt.FitLine(line, innerW))
+		nsCell := item.namespace
+		if item.kind == hotspotNode {
+			nsCell = "node"
 		}
+
+		rows = append(rows, bt.TableRow{
+			Cells: []string{
+				theme.StyleFG(col).Bold(item.severity >= 2).Render(glyph),
+				theme.StyleFG(theme.Text).Render(item.name),
+				theme.StyleFG(theme.Muted).Render(nsCell),
+				theme.StyleFG(theme.Muted).Render(item.detail),
+			},
+		})
 	}
 
-	rightTitle := fmt.Sprintf("%d/%d", p.hotspotIdx+1, len(p.hotspots))
-	if end < len(p.hotspots) {
-		rightTitle += " ▼"
-	} else if start > 0 {
-		rightTitle += " ▲"
+	tbl := bt.RenderTable(theme, cols, rows, bt.TableOpts{
+		Width:         innerW,
+		Height:        innerH,
+		Selected:      p.hotspotIdx,
+		Focused:       p.focus == focusHotspots,
+		SortCol:       -1,
+		CompactHeader: true,
+		EmptyText:     "No active hotspots",
+	})
+
+	rightTitle := ""
+	if len(p.hotspots) > 0 {
+		bodyH := max(1, innerH-1)
+		start := p.hotspotScrollStart(bodyH)
+		end := min(len(p.hotspots), start+bodyH)
+		rightTitle = fmt.Sprintf("%d/%d", p.hotspotIdx+1, len(p.hotspots))
+		if end < len(p.hotspots) {
+			rightTitle += " ▼"
+		} else if start > 0 {
+			rightTitle += " ▲"
+		}
 	}
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
@@ -940,7 +899,7 @@ func (p *OverviewPage) renderHotspotsPanel(theme bt.Theme, w, h int) string {
 		Width:      w,
 		Height:     h,
 		Focused:    p.focus == focusHotspots,
-	}, strings.Join(lines, "\n"))
+	}, tbl)
 }
 
 func buildHotspots(snap *snapshot.Snapshot) []hotspotItem {

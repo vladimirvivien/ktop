@@ -198,19 +198,21 @@ func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
 // MirrorChartOpts configures a btop-style mirrored dual-series braille chart
 // where topSeries grows upward and bottomSeries grows downward from a shared center axis.
 type MirrorChartOpts struct {
-	Width          int
-	Height         int
-	TopColor       color.Color
-	BottomColor    color.Color
-	TopLabel       string
-	BottomLabel    string
-	ShowCenterline bool
-	ScaleLabel     string // optional compact peak scale label on centerline (e.g. "28K/s")
-	SpinnerPrefix  string // optional spinner shown at left of centerline while warming
+	Width            int
+	Height           int
+	TopColor         color.Color
+	BottomColor      color.Color
+	TopLabel         string
+	BottomLabel      string
+	ShowCenterline   bool
+	TopScaleLabel    string  // compact peak scale for top half (e.g. "2.3K/s")
+	BottomScaleLabel string  // compact peak scale for bottom half (e.g. "28.3K/s")
+	MinScale         float64 // optional minimum Y ceiling per half to prevent noise blowup
 }
 
 // RenderMirrorChart renders two complementary rates (e.g., Network RX/TX or Disk Read/Write)
-// mirrored vertically across a subtle centerline.
+// mirrored vertically across a subtle centerline with independent per-half scaling so
+// asymmetric traffic (e.g. small RX vs large TX) remains clearly visible.
 func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts MirrorChartOpts) string {
 	w := max(opts.Width, 10)
 	h := max(opts.Height, 2)
@@ -220,7 +222,8 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 	if hasCenter {
 		plotRows = h - 1
 	}
-	topH := plotRows / 2
+	// Give the top half (RX/RD) the extra row on odd plotRows so it is never shortchanged.
+	topH := (plotRows + 1) / 2
 	botH := plotRows - topH
 	if topH == 0 {
 		topH = 1
@@ -235,12 +238,12 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 	plotW := max(1, w-labelW)
 	subCols := plotW * 2
 
-	topMax := maxFloat(topSeries)
-	botMax := maxFloat(bottomSeries)
-	sharedMax := math.Max(topMax, botMax)
-	if sharedMax <= 0 {
-		sharedMax = 1
+	minFloor := opts.MinScale
+	if minFloor <= 0 {
+		minFloor = 1
 	}
+	topMax := math.Max(maxFloat(topSeries), minFloor)
+	botMax := math.Max(maxFloat(bottomSeries), minFloor)
 
 	topResampled := resampleSeries(topSeries, subCols)
 	botResampled := resampleSeries(bottomSeries, subCols)
@@ -256,7 +259,7 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 
 	var lines []string
 
-	// Top half: grows upward from the bottom of topH.
+	// Top half: grows upward from the bottom of topH using its own scale.
 	topSubRows := topH * 4
 	topGrid := make([][]rune, topH)
 	for r := 0; r < topH; r++ {
@@ -267,7 +270,7 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 		if v <= 0 {
 			continue
 		}
-		dots := int(math.Round((v / sharedMax) * float64(topSubRows)))
+		dots := int(math.Round((v / topMax) * float64(topSubRows)))
 		if dots == 0 {
 			dots = 1
 		}
@@ -302,20 +305,20 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 		if showLabels {
 			center.WriteString(axisStyle.Render("   ┼"))
 		}
-		leftNote := ""
-		if opts.SpinnerPrefix != "" {
-			leftNote = " " + opts.SpinnerPrefix + " "
-		}
 		rightNote := ""
-		if opts.ScaleLabel != "" && plotW >= len(opts.ScaleLabel)+6 {
-			rightNote = " ±" + opts.ScaleLabel + " "
+		if opts.TopScaleLabel != "" && opts.BottomScaleLabel != "" {
+			rightNote = " ↑" + opts.TopScaleLabel + " · ↓" + opts.BottomScaleLabel + " "
+		} else if opts.TopScaleLabel != "" {
+			rightNote = " ↑" + opts.TopScaleLabel + " "
+		} else if opts.BottomScaleLabel != "" {
+			rightNote = " ↓" + opts.BottomScaleLabel + " "
 		}
-		lw := lipgloss.Width(leftNote)
 		rw := lipgloss.Width(rightNote)
-		mid := max(0, plotW-lw-rw)
-		if lw > 0 {
-			center.WriteString(theme.StyleFG(theme.Accent).Render(leftNote))
+		if rw > plotW-2 {
+			rightNote = ""
+			rw = 0
 		}
+		mid := max(0, plotW-rw)
 		center.WriteString(centerStyle.Render(strings.Repeat("─", mid)))
 		if rw > 0 {
 			center.WriteString(axisStyle.Render(rightNote))
@@ -323,7 +326,7 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 		lines = append(lines, center.String())
 	}
 
-	// Bottom half: grows downward from the top of botH.
+	// Bottom half: grows downward from the top of botH using its own scale.
 	if botH > 0 {
 		botSubRows := botH * 4
 		botGrid := make([][]rune, botH)
@@ -335,7 +338,7 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 			if v <= 0 {
 				continue
 			}
-			dots := int(math.Round((v / sharedMax) * float64(botSubRows)))
+			dots := int(math.Round((v / botMax) * float64(botSubRows)))
 			if dots == 0 {
 				dots = 1
 			}

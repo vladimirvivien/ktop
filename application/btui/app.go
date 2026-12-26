@@ -23,6 +23,7 @@ type Options struct {
 	ColorMode     string
 	InitialPage   string
 	Namespace     string
+	Prefill       time.Duration
 	Animations    bool
 	DemoMode      bool
 	PollInterval  time.Duration
@@ -140,6 +141,7 @@ func (a *App) Run(ctx context.Context) error {
 		ClusterUser:    clusterUser,
 		Namespace:      a.opts.Namespace,
 		MetricsHealthy: metricsHealthy,
+		Prefill:        a.opts.Prefill,
 		Animations:     a.opts.Animations,
 		DemoMode:       a.opts.DemoMode,
 		History:        hist,
