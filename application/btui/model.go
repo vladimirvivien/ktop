@@ -6,9 +6,9 @@ import (
 	"time"
 
 	tea "charm.land/bubbletea/v2"
-	"charm.land/lipgloss/v2"
 	apprt "github.com/vladimirvivien/ktop/application/runtime"
 	"github.com/vladimirvivien/ktop/health"
+	"github.com/vladimirvivien/ktop/internal/format"
 	"github.com/vladimirvivien/ktop/internal/history"
 	"github.com/vladimirvivien/ktop/internal/snapshot"
 	itheme "github.com/vladimirvivien/ktop/internal/theme"
@@ -17,16 +17,19 @@ import (
 
 // RootConfig configures a RootModel instance.
 type RootConfig struct {
-	ThemePreset bt.ThemeName
-	ColorMode   itheme.ColorMode
-	InitialPage string
-	Namespace   string
-	Animations  bool
-	DemoMode    bool
-	History     *history.Store
-	InitialSnap *snapshot.Snapshot
-	YAML        YAMLResolver
-	OnReconnect func()
+	ThemePreset    bt.ThemeName
+	ColorMode      itheme.ColorMode
+	InitialPage    string
+	ClusterContext string
+	ClusterUser    string
+	Namespace      string
+	MetricsHealthy bool
+	Animations     bool
+	DemoMode       bool
+	History        *history.Store
+	InitialSnap    *snapshot.Snapshot
+	YAML           YAMLResolver
+	OnReconnect    func()
 }
 
 // RootModel is the top-level Bubble Tea v2 model owning global chrome, tab routing,
@@ -38,13 +41,17 @@ type RootModel struct {
 	pages     []PageModel
 	activeIdx int
 
-	themePreset bt.ThemeName
-	colorMode   itheme.ColorMode
-	isDark      bool
-	theme       bt.Theme
-	animations  bool
-	demoMode    bool
-	namespace   string
+	themePreset    bt.ThemeName
+	colorMode      itheme.ColorMode
+	isDark         bool
+	theme          bt.Theme
+	animations     bool
+	demoMode       bool
+	clusterContext string
+	clusterUser    string
+	namespace      string
+	metricsHealthy bool
+	metricsName    string
 
 	statusText string
 	lastErr    error
@@ -92,22 +99,25 @@ func NewRootModel(cfg RootConfig) *RootModel {
 	}
 
 	m := &RootModel{
-		width:        120,
-		height:       36,
-		pages:        pages,
-		activeIdx:    0,
-		themePreset:  cfg.ThemePreset,
-		colorMode:    cfg.ColorMode,
-		isDark:       true,
-		animations:   cfg.Animations,
-		demoMode:     cfg.DemoMode,
-		namespace:    cfg.Namespace,
-		statusText:   "Connecting to cluster...",
-		apiState:     health.APIHealthy,
-		history:      cfg.History,
-		yamlLookup:   cfg.YAML,
-		onReconnect:  cfg.OnReconnect,
-		mouseEnabled: true,
+		width:          120,
+		height:         36,
+		pages:          pages,
+		activeIdx:      0,
+		themePreset:    cfg.ThemePreset,
+		colorMode:      cfg.ColorMode,
+		isDark:         true,
+		animations:     cfg.Animations,
+		demoMode:       cfg.DemoMode,
+		clusterContext: cfg.ClusterContext,
+		clusterUser:    cfg.ClusterUser,
+		namespace:      cfg.Namespace,
+		metricsHealthy: cfg.MetricsHealthy,
+		statusText:     "Connecting to cluster...",
+		apiState:       health.APIHealthy,
+		history:        cfg.History,
+		yamlLookup:     cfg.YAML,
+		onReconnect:    cfg.OnReconnect,
+		mouseEnabled:   true,
 	}
 	m.theme = bt.ResolveThemeWithMode(m.themePreset, m.colorMode, m.isDark)
 
@@ -171,6 +181,10 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, nil
 
 	case MetricsHealthMsg:
+		m.metricsHealthy = msg.Healthy
+		if msg.Info.Type != "" {
+			m.metricsName = msg.Info.Type
+		}
 		switch msg.Transition {
 		case apprt.MetricsTransitionConnected:
 			return m, m.showToast(bt.ToastOpts{
@@ -328,8 +342,8 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 		return m, cmd
 	}
 
-	// Top 1-row tab bar hit-testing (shared exact bounds with bt.RenderTopBar).
-	if msg.Y == 0 {
+	// Row 1 holds the 1-row tab bar (row 0 is the static info header).
+	if msg.Y == 1 {
 		for _, b := range bt.TopBarBounds(w, m.tabItems()) {
 			if msg.X >= b.StartX && msg.X < b.EndX && b.Index < len(m.pages) {
 				m.activeIdx = b.Index
@@ -339,11 +353,11 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 		return m, nil
 	}
 
-	// Delegate workspace body clicks (offset Y by 1-row top bar).
-	bodyH := max(1, h-2)
-	if msg.Y >= 1 && msg.Y < 1+bodyH {
+	// Delegate workspace body clicks (offset Y by 2 top chrome rows: info header + tab bar).
+	bodyH := max(1, h-3)
+	if msg.Y >= 2 && msg.Y < 2+bodyH {
 		if page := m.activePage(); page != nil {
-			return m, page.HandleMouseClick(msg.X, msg.Y-1, w, bodyH)
+			return m, page.HandleMouseClick(msg.X, msg.Y-2, w, bodyH)
 		}
 	}
 	return m, nil
@@ -359,10 +373,10 @@ func (m *RootModel) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd)
 		return m, nil
 	}
 
-	bodyH := max(1, h-2)
-	if msg.Y >= 1 && msg.Y < 1+bodyH {
+	bodyH := max(1, h-3)
+	if msg.Y >= 2 && msg.Y < 2+bodyH {
 		if page := m.activePage(); page != nil {
-			return m, page.HandleMouseWheel(msg.X, msg.Y-1, w, bodyH, up)
+			return m, page.HandleMouseWheel(msg.X, msg.Y-2, w, bodyH, up)
 		}
 	}
 	return m, nil
@@ -497,10 +511,11 @@ func (m *RootModel) View() tea.View {
 }
 
 func (m *RootModel) renderBase(w, h int) string {
-	topBar := bt.RenderTopBar(m.theme, w, m.tabItems(), m.activeIdx, m.renderTopMeta())
+	infoBar := bt.RenderInfoHeader(m.theme, w, m.infoHeaderOpts())
+	tabBar := bt.RenderTopBar(m.theme, w, m.tabItems(), m.activeIdx, "")
 	keyBar := bt.RenderKeyBar(m.theme, w, m.keyHints(), m.renderRightNote())
 
-	availH := max(1, h-2)
+	availH := max(1, h-3)
 
 	var body string
 	if m.snap == nil {
@@ -509,7 +524,58 @@ func (m *RootModel) renderBase(w, h int) string {
 		body = page.View(m.theme, w, availH, m.snap, m.history)
 	}
 
-	return topBar + "\n" + normalizeBlockHeight(body, w, availH) + "\n" + keyBar
+	return infoBar + "\n" + tabBar + "\n" + normalizeBlockHeight(body, w, availH) + "\n" + keyBar
+}
+
+func (m *RootModel) infoHeaderOpts() bt.InfoHeaderOpts {
+	ctxName := m.clusterContext
+	ver := ""
+	metricsSrc := m.metricsName
+	metricsOK := m.metricsHealthy
+
+	if m.snap != nil {
+		if ctxName == "" {
+			ctxName = m.snap.Cluster.Context
+		}
+		ver = m.snap.Cluster.KubernetesVersion
+		if m.snap.Cluster.MetricsSource != "" {
+			metricsSrc = m.snap.Cluster.MetricsSource
+		}
+		if m.snap.Cluster.Ready && metricsSrc != "" && metricsSrc != "none" {
+			metricsOK = true
+		}
+	}
+	if metricsSrc == "" {
+		metricsSrc = "not connected"
+		metricsOK = false
+	}
+
+	badge := ""
+	badgeLvl := bt.ToastInfo
+	if m.demoMode {
+		badge = "● DEMO"
+		badgeLvl = bt.ToastSuccess
+	} else if m.apiState == health.APIDisconnected {
+		badge = "✕ API OFFLINE"
+		badgeLvl = bt.ToastError
+	} else if m.apiState == health.APIUnhealthy {
+		badge = "▲ API RETRY"
+		badgeLvl = bt.ToastWarning
+	} else if m.snap != nil {
+		badge = "● LIVE"
+		badgeLvl = bt.ToastSuccess
+	}
+
+	return bt.InfoHeaderOpts{
+		Context:    format.Truncate(ctxName, 24),
+		K8sVersion: ver,
+		User:       format.Truncate(m.clusterUser, 18),
+		Namespace:  format.Truncate(m.namespace, 16),
+		Metrics:    metricsSrc,
+		MetricsOK:  metricsOK,
+		Badge:      badge,
+		BadgeLevel: badgeLvl,
+	}
 }
 
 func (m *RootModel) renderLoadingState(w, availH int) string {
@@ -527,31 +593,6 @@ func (m *RootModel) renderLoadingState(w, availH int) string {
 		Height:  availH,
 		Focused: true,
 	}, content)
-}
-
-func (m *RootModel) renderTopMeta() string {
-	var parts []string
-	if m.demoMode {
-		badge := m.theme.StyleFG(m.theme.OK).Bold(true).Render("● DEMO")
-		if m.theme.Monochrome {
-			badge = lipgloss.NewStyle().Bold(true).Render("● DEMO")
-		}
-		parts = append(parts, badge)
-	} else if m.apiState == health.APIDisconnected {
-		parts = append(parts, m.theme.StyleFG(m.theme.Crit).Bold(true).Render("✕ OFFLINE"))
-	} else if m.apiState == health.APIUnhealthy {
-		parts = append(parts, m.theme.StyleFG(m.theme.Warn).Bold(true).Render("▲ RETRY"))
-	}
-	if m.snap != nil {
-		if m.snap.Cluster.Context != "" {
-			parts = append(parts, m.theme.StyleFG(m.theme.Text).Render(m.snap.Cluster.Context))
-		}
-		if m.snap.Cluster.KubernetesVersion != "" {
-			parts = append(parts, m.theme.StyleFG(m.theme.Muted).Render(m.snap.Cluster.KubernetesVersion))
-		}
-	}
-	parts = append(parts, m.theme.StyleFG(m.theme.Muted).Render("ns:"+m.namespace))
-	return strings.Join(parts, m.theme.StyleFG(m.theme.Subtle).Render(" · "))
 }
 
 func (m *RootModel) renderRightNote() string {

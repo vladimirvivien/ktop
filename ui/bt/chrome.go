@@ -39,6 +39,122 @@ type TabBound struct {
 	EndX   int
 }
 
+// InfoHeaderOpts configures the static 1-row cluster informational header bar.
+type InfoHeaderOpts struct {
+	Context    string
+	K8sVersion string
+	User       string
+	Namespace  string
+	Metrics    string
+	MetricsOK  bool
+	Badge      string
+	BadgeLevel ToastLevel
+}
+
+// RenderInfoHeader renders a compact 1-row borderless informational strip showing
+// cluster context, Kubernetes version, user, namespace, and metrics status.
+func RenderInfoHeader(theme Theme, width int, opts InfoHeaderOpts) string {
+	if width <= 0 {
+		return ""
+	}
+
+	brand := theme.StyleFG(theme.Accent).Bold(true).Render("ktop")
+	if theme.Monochrome {
+		brand = lipgloss.NewStyle().Bold(true).Render("ktop")
+	}
+	lblStyle := theme.StyleFG(theme.Muted)
+	valStyle := theme.StyleFG(theme.Text)
+	sep := theme.StyleFG(theme.Subtle).Render(" │ ")
+	if theme.Monochrome {
+		lblStyle = lipgloss.NewStyle().Faint(true)
+		valStyle = lipgloss.NewStyle()
+		sep = " │ "
+	}
+
+	ctxVal := opts.Context
+	if ctxVal == "" {
+		ctxVal = "n/a"
+	}
+	verVal := opts.K8sVersion
+	if verVal == "" {
+		verVal = "n/a"
+	}
+	userVal := opts.User
+	if userVal == "" {
+		userVal = "n/a"
+	}
+	nsVal := opts.Namespace
+	if nsVal == "" {
+		nsVal = "all"
+	}
+	metricsVal := opts.Metrics
+	if metricsVal == "" {
+		metricsVal = "none"
+	}
+
+	metricsStyle := theme.StyleFG(theme.OK)
+	if !opts.MetricsOK {
+		metricsStyle = theme.StyleFG(theme.Crit).Bold(true)
+	}
+	if theme.Monochrome {
+		if opts.MetricsOK {
+			metricsStyle = lipgloss.NewStyle()
+		} else {
+			metricsStyle = lipgloss.NewStyle().Bold(true).Underline(true)
+		}
+	}
+
+	segments := []string{
+		lblStyle.Render("Context:") + " " + valStyle.Bold(true).Render(ctxVal),
+		lblStyle.Render("K8s:") + " " + valStyle.Render(verVal),
+		lblStyle.Render("User:") + " " + valStyle.Render(userVal),
+		lblStyle.Render("NS:") + " " + valStyle.Render(nsVal),
+		lblStyle.Render("Metrics:") + " " + metricsStyle.Render(metricsVal),
+	}
+
+	left := " " + brand + "  " + strings.Join(segments, sep)
+	if width < 96 {
+		// Compact form on narrow terminals drops User label first to keep core metadata legible.
+		compactSegs := []string{
+			lblStyle.Render("Ctx:") + " " + valStyle.Bold(true).Render(ctxVal),
+			valStyle.Render(verVal),
+			lblStyle.Render("NS:") + " " + valStyle.Render(nsVal),
+			metricsStyle.Render(metricsVal),
+		}
+		left = " " + brand + "  " + strings.Join(compactSegs, sep)
+	}
+
+	right := ""
+	if opts.Badge != "" {
+		var badgeStyle lipgloss.Style
+		if theme.Monochrome {
+			badgeStyle = lipgloss.NewStyle().Bold(true)
+		} else {
+			switch opts.BadgeLevel {
+			case ToastError:
+				badgeStyle = theme.StyleFG(theme.Crit).Bold(true)
+			case ToastWarning:
+				badgeStyle = theme.StyleFG(theme.Warn).Bold(true)
+			case ToastSuccess:
+				badgeStyle = theme.StyleFG(theme.OK).Bold(true)
+			default:
+				badgeStyle = theme.StyleFG(theme.Accent).Bold(true)
+			}
+		}
+		right = badgeStyle.Render(opts.Badge) + " "
+	}
+
+	lw := lipgloss.Width(left)
+	rw := lipgloss.Width(right)
+	if lw+rw+1 > width {
+		availLeft := max(8, width-rw-1)
+		left = ansi.Truncate(left, availLeft, "…")
+		lw = lipgloss.Width(left)
+	}
+	gap := max(0, width-lw-rw)
+	return FitLine(left+strings.Repeat(" ", gap)+right, width)
+}
+
 // RenderPanel renders a rounded hairline panel with titles and metadata embedded
 // directly into the top and bottom borders, strictly clamped to Width x Height.
 func RenderPanel(theme Theme, opts PanelOpts, body string) string {
@@ -186,11 +302,13 @@ func TopBarBounds(width int, tabs []TabItem) []TabBound {
 	if width <= 0 || len(tabs) == 0 {
 		return nil
 	}
-	compact := width < 112
-	x := 6 // " ktop "
+	compact := width < 104
+	x := 1 // leading left margin
 	bounds := make([]TabBound, 0, len(tabs))
 	for i, tab := range tabs {
-		x++ // joining space before each tab pill
+		if i > 0 {
+			x++ // joining space between tab pills
+		}
 		w := lipgloss.Width(resolveTabLabel(tab, compact))
 		if x+w > width {
 			break
@@ -205,28 +323,27 @@ func TopBarBounds(width int, tabs []TabItem) []TabBound {
 	return bounds
 }
 
-// RenderTopBar renders the 1-row borderless top chrome with tab pills and cluster metadata.
+// RenderTopBar renders the 1-row borderless tab bar with optional right-aligned metadata.
 func RenderTopBar(theme Theme, width int, tabs []TabItem, activeIdx int, rightMeta string) string {
 	if width <= 0 {
 		return ""
 	}
 
-	compact := width < 112
+	compact := width < 104
 	var leftParts []string
-	brand := theme.StyleFG(theme.Accent).Bold(true).Render("ktop")
-	if theme.Monochrome {
-		brand = lipgloss.NewStyle().Bold(true).Render("ktop")
-	}
-	leftParts = append(leftParts, " "+brand+" ")
 
-	usedW := 6 // " ktop "
+	usedW := 1 // leading margin
 	for i, tab := range tabs {
 		label := resolveTabLabel(tab, compact)
 		tw := lipgloss.Width(label)
-		if usedW+1+tw > width {
+		sepW := 0
+		if i > 0 {
+			sepW = 1
+		}
+		if usedW+sepW+tw > width {
 			break
 		}
-		usedW += 1 + tw
+		usedW += sepW + tw
 		if i == activeIdx {
 			style := lipgloss.NewStyle().Bold(true)
 			if theme.Monochrome {
@@ -243,7 +360,7 @@ func RenderTopBar(theme Theme, width int, tabs []TabItem, activeIdx int, rightMe
 			leftParts = append(leftParts, style.Render(label))
 		}
 	}
-	leftStr := strings.Join(leftParts, " ")
+	leftStr := " " + strings.Join(leftParts, " ")
 
 	rightStr := rightMeta
 	if rightStr != "" {

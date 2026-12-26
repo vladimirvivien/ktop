@@ -134,12 +134,12 @@ func TestRootModel_TabSwitchingMouseAndReconnect(t *testing.T) {
 	})
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 38})
 
-	// Click tab 8 (Devices) via exact TopBarBounds.
+	// Click tab 8 (Devices) on row 1 (row 0 is the static informational header).
 	bounds := bt.TopBarBounds(140, m.tabItems())
 	if len(bounds) != 8 {
 		t.Fatalf("expected 8 tab bounds at 140 cols, got %d", len(bounds))
 	}
-	m.Update(tea.MouseClickMsg{X: bounds[7].StartX + 1, Y: 0, Button: tea.MouseLeft})
+	m.Update(tea.MouseClickMsg{X: bounds[7].StartX + 1, Y: 1, Button: tea.MouseLeft})
 	if m.activeIdx != 7 {
 		t.Fatalf("expected clicking Devices tab to select index 7, got %d", m.activeIdx)
 	}
@@ -176,5 +176,44 @@ func TestOverviewPage_MetricsServerAutoCollapse(t *testing.T) {
 	view := ansi.Strip(m.View().Content)
 	if strings.Contains(view, "Network I/O") || strings.Contains(view, "Disk I/O") {
 		t.Fatal("expected Network I/O and Disk I/O panels to auto-collapse under metrics-server")
+	}
+}
+
+func TestOverviewPage_TriageOrderAndLeadingEdgeSpring(t *testing.T) {
+	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 42})
+
+	view := ansi.Strip(m.View().Content)
+	idxHeader := strings.Index(view, "Context:")
+	idxHealth := strings.Index(view, "Cluster Health & Fleet")
+	idxPSI := strings.Index(view, "Kernel Pressure")
+	idxHotspots := strings.Index(view, "Hotspots")
+	idxCPU := strings.Index(view, "CPU ")
+	idxNet := strings.Index(view, "Network I/O")
+
+	if idxHeader < 0 || idxHealth < 0 || idxPSI < 0 || idxHotspots < 0 || idxCPU < 0 || idxNet < 0 {
+		t.Fatalf("missing expected Overview sections: header=%d health=%d psi=%d hotspots=%d cpu=%d net=%d",
+			idxHeader, idxHealth, idxPSI, idxHotspots, idxCPU, idxNet)
+	}
+	if !(idxHeader < idxHealth && idxHealth < idxPSI && idxPSI < idxNet && idxHotspots < idxNet) {
+		t.Fatalf("expected triage-first order (Header < Health & Fleet < PSI/Hotspots < Graphs): header=%d health=%d psi=%d hotspots=%d net=%d",
+			idxHeader, idxHealth, idxPSI, idxHotspots, idxNet)
+	}
+
+	// Trigger a large CPU jump and verify harmonica leading-edge animation activates and settles.
+	next := m.snap.Clone()
+	next.Summary.UsageCPUMillis = next.Summary.AllocatableCPUMillis * 90 / 100
+	_, cmd := m.Update(SnapshotMsg{Snapshot: next})
+	if cmd == nil {
+		t.Fatal("expected SnapshotMsg with CPU jump to schedule harmonica animation tick")
+	}
+	if !m.anyAnimationsActive() {
+		t.Fatal("expected OverviewPage gauges (including chart leading edge) to be active")
+	}
+	for i := 0; i < 120 && m.anyAnimationsActive(); i++ {
+		m.stepAllAnimations()
+	}
+	if m.anyAnimationsActive() {
+		t.Fatal("expected all OverviewPage harmonica springs to settle within 120 frames")
 	}
 }

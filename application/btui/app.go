@@ -78,17 +78,23 @@ func (a *App) Run(ctx context.Context) error {
 	defer cancel()
 
 	var (
-		hist        *history.Store
-		demoGen     *DemoGenerator
-		initialSnap *snapshot.Snapshot
-		live        *apprt.LiveRuntime
-		yamlFn      YAMLResolver
-		reconnectFn func()
+		hist           *history.Store
+		demoGen        *DemoGenerator
+		initialSnap    *snapshot.Snapshot
+		live           *apprt.LiveRuntime
+		yamlFn         YAMLResolver
+		reconnectFn    func()
+		clusterContext string
+		clusterUser    string
+		metricsHealthy bool
 	)
 
 	if a.opts.DemoMode {
 		hist = history.NewStore(history.DefaultMaxSamples)
 		demoGen, initialSnap = NewDemoGenerator(hist)
+		clusterContext = "demo-cluster"
+		clusterUser = "demo-admin"
+		metricsHealthy = true
 	} else {
 		var err error
 		live, err = apprt.NewLiveRuntime(a.k8sC, a.metricsSource, apprt.LiveOptions{
@@ -117,19 +123,29 @@ func (a *App) Run(ctx context.Context) error {
 		hist = live.History()
 		reconnectFn = live.TryReconnect
 		yamlFn = a.resolveObjectYAML
+		if a.k8sC != nil {
+			clusterContext = a.k8sC.ClusterName()
+			clusterUser = a.k8sC.Username()
+		}
+		if a.metricsSource != nil {
+			metricsHealthy = a.metricsSource.IsHealthy()
+		}
 	}
 
 	model := NewRootModel(RootConfig{
-		ThemePreset: bt.ThemeName(a.opts.Theme),
-		ColorMode:   itheme.ColorMode(a.opts.ColorMode),
-		InitialPage: a.opts.InitialPage,
-		Namespace:   a.opts.Namespace,
-		Animations:  a.opts.Animations,
-		DemoMode:    a.opts.DemoMode,
-		History:     hist,
-		InitialSnap: initialSnap,
-		YAML:        yamlFn,
-		OnReconnect: reconnectFn,
+		ThemePreset:    bt.ThemeName(a.opts.Theme),
+		ColorMode:      itheme.ColorMode(a.opts.ColorMode),
+		InitialPage:    a.opts.InitialPage,
+		ClusterContext: clusterContext,
+		ClusterUser:    clusterUser,
+		Namespace:      a.opts.Namespace,
+		MetricsHealthy: metricsHealthy,
+		Animations:     a.opts.Animations,
+		DemoMode:       a.opts.DemoMode,
+		History:        hist,
+		InitialSnap:    initialSnap,
+		YAML:           yamlFn,
+		OnReconnect:    reconnectFn,
 	})
 
 	prog := tea.NewProgram(model, tea.WithContext(runCtx))

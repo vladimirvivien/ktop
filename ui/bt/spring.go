@@ -72,11 +72,16 @@ func (g *SmoothGauge) Step() bool {
 }
 
 // Active reports whether the gauge is still animating toward its target.
+// Tolerance scales proportionally for large magnitudes (e.g. byte rates) so
+// gauges settle within ~0.6s across both [0..1] ratios and MB/s telemetry.
 func (g *SmoothGauge) Active() bool {
 	if !g.inited {
 		return false
 	}
-	return math.Abs(g.value-g.target) > springPosEpsilon || math.Abs(g.vel) > springVelEpsilon
+	scale := math.Max(1.0, math.Max(math.Abs(g.target), math.Abs(g.value)))
+	posEps := springPosEpsilon * scale
+	velEps := springVelEpsilon * scale
+	return math.Abs(g.value-g.target) > posEps || math.Abs(g.vel) > velEps
 }
 
 // Value returns the current rendered value.

@@ -20,10 +20,10 @@ type overviewFocus int
 
 const (
 	focusHotspots overviewFocus = iota
+	focusPSI
+	focusHealth
 	focusCPU
 	focusMem
-	focusHealth
-	focusPSI
 	overviewFocusCount
 )
 
@@ -38,7 +38,6 @@ type hotspotItem struct {
 	kind      hotspotKind
 	name      string
 	namespace string
-	badge     string
 	detail    string
 	severity  int // 3=crit, 2=warn, 1=accent, 0=ok
 	score     float64
@@ -56,18 +55,21 @@ var overviewTimeWindows = []struct {
 const doubleClickWindow = 450 * time.Millisecond
 
 type overviewLayout struct {
-	singleCol  bool
-	healthRect Rect
-	fleetRect  Rect
-	cpuRect    Rect
-	memRect    Rect
-	netRect    Rect
-	diskRect   Rect
-	psiRect    Rect
-	hotRect    Rect
+	singleCol       bool
+	healthFleetRect Rect
+	psiRect         Rect
+	hotRect         Rect
+	cpuRect         Rect
+	memRect         Rect
+	netRect         Rect
+	diskRect        Rect
 }
 
-// OverviewPage renders the [1] Overview Grafana/btop-style live Telemetry Wall.
+// OverviewPage renders the [1] Overview Grafana/btop-style live Telemetry Wall:
+// Row 1: Combined Cluster Health & Fleet Status
+// Row 2: Kernel Pressure (PSI & CFS) | Hotspots (triage first)
+// Row 3: CPU | Memory thermal braille area graphs (spring-smoothed leading edge)
+// Row 4: Network I/O | Disk I/O mirrored braille graphs (auto-collapses if unavailable)
 type OverviewPage struct {
 	windowIdx   int
 	nodeOverlay bool
@@ -80,28 +82,47 @@ type OverviewPage struct {
 	lastClickTarget string
 	lastClickAt     time.Time
 
-	gHealth   bt.SmoothGauge
-	gNodes    bt.SmoothGauge
-	gPods     bt.SmoothGauge
-	gDeploys  bt.SmoothGauge
-	gCPUStall bt.SmoothGauge
-	gMemStall bt.SmoothGauge
-	gIOStall  bt.SmoothGauge
-	gCFSThrot bt.SmoothGauge
+	// Harmonica spring-smoothed bar gauges.
+	gHealth     bt.SmoothGauge
+	gNodes      bt.SmoothGauge
+	gPods       bt.SmoothGauge
+	gDeploys    bt.SmoothGauge
+	gClusterCPU bt.SmoothGauge
+	gClusterMem bt.SmoothGauge
+	gCPUStall   bt.SmoothGauge
+	gMemStall   bt.SmoothGauge
+	gIOStall    bt.SmoothGauge
+	gCFSThrot   bt.SmoothGauge
+
+	// Harmonica spring-smoothed live leading edge for braille graphs.
+	gChartCPU    bt.SmoothGauge
+	gChartMem    bt.SmoothGauge
+	gChartNetRx  bt.SmoothGauge
+	gChartNetTx  bt.SmoothGauge
+	gChartDiskRd bt.SmoothGauge
+	gChartDiskWr bt.SmoothGauge
 }
 
 // NewOverviewPage constructs an initialized OverviewPage.
 func NewOverviewPage() *OverviewPage {
 	return &OverviewPage{
-		focus:     focusHotspots,
-		gHealth:   bt.NewSmoothGauge(),
-		gNodes:    bt.NewSmoothGauge(),
-		gPods:     bt.NewSmoothGauge(),
-		gDeploys:  bt.NewSmoothGauge(),
-		gCPUStall: bt.NewSmoothGauge(),
-		gMemStall: bt.NewSmoothGauge(),
-		gIOStall:  bt.NewSmoothGauge(),
-		gCFSThrot: bt.NewSmoothGauge(),
+		focus:        focusHotspots,
+		gHealth:      bt.NewSmoothGauge(),
+		gNodes:       bt.NewSmoothGauge(),
+		gPods:        bt.NewSmoothGauge(),
+		gDeploys:     bt.NewSmoothGauge(),
+		gClusterCPU:  bt.NewSmoothGauge(),
+		gClusterMem:  bt.NewSmoothGauge(),
+		gCPUStall:    bt.NewSmoothGauge(),
+		gMemStall:    bt.NewSmoothGauge(),
+		gIOStall:     bt.NewSmoothGauge(),
+		gCFSThrot:    bt.NewSmoothGauge(),
+		gChartCPU:    bt.NewSmoothGauge(),
+		gChartMem:    bt.NewSmoothGauge(),
+		gChartNetRx:  bt.NewSmoothGauge(),
+		gChartNetTx:  bt.NewSmoothGauge(),
+		gChartDiskRd: bt.NewSmoothGauge(),
+		gChartDiskWr: bt.NewSmoothGauge(),
 	}
 }
 
@@ -109,6 +130,16 @@ func (p *OverviewPage) ID() string         { return "overview" }
 func (p *OverviewPage) Title() string      { return "Overview" }
 func (p *OverviewPage) ShortTitle() string { return "Ovw" }
 func (p *OverviewPage) Key() string        { return "1" }
+
+func (p *OverviewPage) allGauges() []*bt.SmoothGauge {
+	return []*bt.SmoothGauge{
+		&p.gHealth, &p.gNodes, &p.gPods, &p.gDeploys,
+		&p.gClusterCPU, &p.gClusterMem,
+		&p.gCPUStall, &p.gMemStall, &p.gIOStall, &p.gCFSThrot,
+		&p.gChartCPU, &p.gChartMem,
+		&p.gChartNetRx, &p.gChartNetTx, &p.gChartDiskRd, &p.gChartDiskWr,
+	}
+}
 
 func (p *OverviewPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, animate bool) {
 	if snap == nil {
@@ -119,14 +150,28 @@ func (p *OverviewPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, 
 		s.NetworkRxRateBytesPerS > 0 || s.NetworkTxRateBytesPerS > 0 ||
 		s.DiskReadRateBytesPerS > 0 || s.DiskWriteRateBytesPerS > 0
 
+	cpuRatio := safeRatio(float64(s.UsageCPUMillis), float64(s.AllocatableCPUMillis))
+	memRatio := safeRatio(float64(s.UsageMemoryBytes), float64(s.AllocatableMemoryBytes))
+	cfsPct := clusterCFSThrottlePct(snap)
+
 	p.gHealth.SetTarget(float64(s.HealthScore)/100.0, animate)
 	p.gNodes.SetTarget(safeRatio(float64(s.NodesReady), float64(s.NodesCount)), animate)
 	p.gPods.SetTarget(safeRatio(float64(s.PodsRunning), float64(s.PodsAvailable)), animate)
 	p.gDeploys.SetTarget(safeRatio(float64(s.DeploymentsReady), float64(s.DeploymentsTotal)), animate)
+	p.gClusterCPU.SetTarget(cpuRatio, animate)
+	p.gClusterMem.SetTarget(memRatio, animate)
 	p.gCPUStall.SetTarget(math.Min(1, s.AvgNodeCPUStallPct/100.0), animate)
 	p.gMemStall.SetTarget(math.Min(1, s.AvgNodeMemStallPct/100.0), animate)
 	p.gIOStall.SetTarget(math.Min(1, s.AvgNodeIOStallPct/100.0), animate)
-	p.gCFSThrot.SetTarget(math.Min(1, clusterCFSThrottlePct(snap)/100.0), animate)
+	p.gCFSThrot.SetTarget(math.Min(1, cfsPct/100.0), animate)
+
+	// Leading-edge targets for braille graphs.
+	p.gChartCPU.SetTarget(cpuRatio*100.0, animate)
+	p.gChartMem.SetTarget(memRatio*100.0, animate)
+	p.gChartNetRx.SetTarget(math.Max(0, s.NetworkRxRateBytesPerS), animate)
+	p.gChartNetTx.SetTarget(math.Max(0, s.NetworkTxRateBytesPerS), animate)
+	p.gChartDiskRd.SetTarget(math.Max(0, s.DiskReadRateBytesPerS), animate)
+	p.gChartDiskWr.SetTarget(math.Max(0, s.DiskWriteRateBytesPerS), animate)
 
 	prevKey := ""
 	if p.hotspotIdx >= 0 && p.hotspotIdx < len(p.hotspots) {
@@ -151,16 +196,17 @@ func (p *OverviewPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, 
 }
 
 func (p *OverviewPage) HasActiveAnimations() bool {
-	return p.gHealth.Active() || p.gNodes.Active() || p.gPods.Active() || p.gDeploys.Active() ||
-		p.gCPUStall.Active() || p.gMemStall.Active() || p.gIOStall.Active() || p.gCFSThrot.Active()
+	for _, g := range p.allGauges() {
+		if g.Active() {
+			return true
+		}
+	}
+	return false
 }
 
 func (p *OverviewPage) StepAnimations() bool {
 	active := false
-	for _, g := range []*bt.SmoothGauge{
-		&p.gHealth, &p.gNodes, &p.gPods, &p.gDeploys,
-		&p.gCPUStall, &p.gMemStall, &p.gIOStall, &p.gCFSThrot,
-	} {
+	for _, g := range p.allGauges() {
 		if g.Step() {
 			active = true
 		}
@@ -169,10 +215,7 @@ func (p *OverviewPage) StepAnimations() bool {
 }
 
 func (p *OverviewPage) SnapAnimations() {
-	for _, g := range []*bt.SmoothGauge{
-		&p.gHealth, &p.gNodes, &p.gPods, &p.gDeploys,
-		&p.gCPUStall, &p.gMemStall, &p.gIOStall, &p.gCFSThrot,
-	} {
+	for _, g := range p.allGauges() {
 		g.Snap()
 	}
 }
@@ -216,18 +259,8 @@ func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
 	lay := p.computeLayout(bodyW, bodyH)
 
 	switch {
-	case lay.healthRect.Contains(x, y):
+	case lay.healthFleetRect.Contains(x, y):
 		p.focus = focusHealth
-	case lay.cpuRect.Contains(x, y):
-		if p.focus == focusCPU {
-			p.nodeOverlay = !p.nodeOverlay
-		}
-		p.focus = focusCPU
-	case lay.memRect.Contains(x, y):
-		if p.focus == focusMem {
-			p.nodeOverlay = !p.nodeOverlay
-		}
-		p.focus = focusMem
 	case lay.psiRect.Contains(x, y):
 		p.focus = focusPSI
 	case lay.hotRect.Contains(x, y):
@@ -244,6 +277,16 @@ func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
 				return p.openSelectedHotspot()
 			}
 		}
+	case lay.cpuRect.Contains(x, y):
+		if p.focus == focusCPU {
+			p.nodeOverlay = !p.nodeOverlay
+		}
+		p.focus = focusCPU
+	case lay.memRect.Contains(x, y):
+		if p.focus == focusMem {
+			p.nodeOverlay = !p.nodeOverlay
+		}
+		p.focus = focusMem
 	}
 	return nil
 }
@@ -290,54 +333,52 @@ func (p *OverviewPage) KeyHints() []bt.KeyHint {
 
 func (p *OverviewPage) computeLayout(w, availH int) overviewLayout {
 	if w < 92 {
-		// Single-column stacked layout for narrow terminals.
-		h1 := clampInt(availH/5, 5, 6)
-		h2 := clampInt(availH/3, 5, 10)
-		h3 := clampInt(availH/3, 5, 10)
-		h4 := max(4, availH-h1-h2-h3)
+		// Narrow single-column triage-first order: Health & Fleet -> Hotspots -> CPU -> Memory.
+		h1 := clampInt(availH*24/100, 5, 6)
+		h2 := clampInt(availH*24/100, 5, 7)
+		rem := max(6, availH-h1-h2)
+		h3 := rem / 2
+		h4 := rem - h3
 		return overviewLayout{
-			singleCol:  true,
-			healthRect: Rect{0, 0, w, h1},
-			cpuRect:    Rect{0, h1, w, h2},
-			memRect:    Rect{0, h1 + h2, w, h3},
-			hotRect:    Rect{0, h1 + h2 + h3, w, h4},
+			singleCol:       true,
+			healthFleetRect: Rect{0, 0, w, h1},
+			hotRect:         Rect{0, h1, w, h2},
+			cpuRect:         Rect{0, h1 + h2, w, h3},
+			memRect:         Rect{0, h1 + h2 + h3, w, h4},
 		}
 	}
 
 	leftW := w / 2
 	rightW := w - leftW
 
-	row1H := clampInt(availH*18/100, 5, 6)
-	row4H := clampInt(availH*22/100, 5, 8)
-	remH := max(6, availH-row1H-row4H)
+	row1H := clampInt(availH*18/100, 5, 6) // Combined Cluster Health & Fleet
+	row2H := clampInt(availH*22/100, 6, 8) // Kernel Pressure | Hotspots
+	remH := max(6, availH-row1H-row2H)
 
 	if p.hasNetDisk {
-		row2H := max(5, remH*60/100)
-		row3H := max(4, remH-row2H)
+		row3H := max(5, remH*58/100) // CPU | Memory braille area graphs
+		row4H := max(4, remH-row3H)  // Network | Disk mirrored braille graphs
 		if row1H+row2H+row3H+row4H > availH {
 			row4H = max(4, availH-row1H-row2H-row3H)
 		}
 		return overviewLayout{
-			healthRect: Rect{0, 0, leftW, row1H},
-			fleetRect:  Rect{leftW, 0, rightW, row1H},
-			cpuRect:    Rect{0, row1H, leftW, row2H},
-			memRect:    Rect{leftW, row1H, rightW, row2H},
-			netRect:    Rect{0, row1H + row2H, leftW, row3H},
-			diskRect:   Rect{leftW, row1H + row2H, rightW, row3H},
-			psiRect:    Rect{0, row1H + row2H + row3H, leftW, row4H},
-			hotRect:    Rect{leftW, row1H + row2H + row3H, rightW, row4H},
+			healthFleetRect: Rect{0, 0, w, row1H},
+			psiRect:         Rect{0, row1H, leftW, row2H},
+			hotRect:         Rect{leftW, row1H, rightW, row2H},
+			cpuRect:         Rect{0, row1H + row2H, leftW, row3H},
+			memRect:         Rect{leftW, row1H + row2H, rightW, row3H},
+			netRect:         Rect{0, row1H + row2H + row3H, leftW, row4H},
+			diskRect:        Rect{leftW, row1H + row2H + row3H, rightW, row4H},
 		}
 	}
 
 	// Metrics-server / no-metrics mode: collapse Net/Disk so CPU/Mem expand cleanly.
-	row2H := remH
 	return overviewLayout{
-		healthRect: Rect{0, 0, leftW, row1H},
-		fleetRect:  Rect{leftW, 0, rightW, row1H},
-		cpuRect:    Rect{0, row1H, leftW, row2H},
-		memRect:    Rect{leftW, row1H, rightW, row2H},
-		psiRect:    Rect{0, row1H + row2H, leftW, row4H},
-		hotRect:    Rect{leftW, row1H + row2H, rightW, row4H},
+		healthFleetRect: Rect{0, 0, w, row1H},
+		psiRect:         Rect{0, row1H, leftW, row2H},
+		hotRect:         Rect{leftW, row1H, rightW, row2H},
+		cpuRect:         Rect{0, row1H + row2H, leftW, remH},
+		memRect:         Rect{leftW, row1H + row2H, rightW, remH},
 	}
 }
 
@@ -347,21 +388,23 @@ func (p *OverviewPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, h
 	if hist != nil {
 		series = hist.Extract(win.dur, 4)
 	}
+	series = p.applySpringLeadingEdge(series)
 
 	lay := p.computeLayout(w, h)
 	if lay.singleCol {
 		return strings.Join([]string{
-			p.renderHealthPanel(theme, lay.healthRect.W, lay.healthRect.H, snap),
+			p.renderHealthFleetPanel(theme, lay.healthFleetRect.W, lay.healthFleetRect.H, snap),
+			p.renderHotspotsPanel(theme, lay.hotRect.W, lay.hotRect.H),
 			p.renderCPUPanel(theme, lay.cpuRect.W, lay.cpuRect.H, snap, series),
 			p.renderMemPanel(theme, lay.memRect.W, lay.memRect.H, snap, series),
-			p.renderHotspotsPanel(theme, lay.hotRect.W, lay.hotRect.H),
 		}, "\n")
 	}
 
 	rows := []string{
+		p.renderHealthFleetPanel(theme, lay.healthFleetRect.W, lay.healthFleetRect.H, snap),
 		lipgloss.JoinHorizontal(lipgloss.Top,
-			p.renderHealthPanel(theme, lay.healthRect.W, lay.healthRect.H, snap),
-			p.renderFleetPanel(theme, lay.fleetRect.W, lay.fleetRect.H, snap),
+			p.renderPSIPanel(theme, lay.psiRect.W, lay.psiRect.H, snap),
+			p.renderHotspotsPanel(theme, lay.hotRect.W, lay.hotRect.H),
 		),
 		lipgloss.JoinHorizontal(lipgloss.Top,
 			p.renderCPUPanel(theme, lay.cpuRect.W, lay.cpuRect.H, snap, series),
@@ -376,35 +419,46 @@ func (p *OverviewPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, h
 		))
 	}
 
-	rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top,
-		p.renderPSIPanel(theme, lay.psiRect.W, lay.psiRect.H, snap),
-		p.renderHotspotsPanel(theme, lay.hotRect.W, lay.hotRect.H),
-	))
-
 	return strings.Join(rows, "\n")
 }
 
-func (p *OverviewPage) renderHealthPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
+// applySpringLeadingEdge replaces the final sample point of each series with the
+// harmonica-smoothed live gauge value so braille graphs glide smoothly between updates.
+func (p *OverviewPage) applySpringLeadingEdge(series history.SeriesSet) history.SeriesSet {
+	replaceTail := func(src []float64, val float64) []float64 {
+		if len(src) == 0 {
+			return src
+		}
+		out := make([]float64, len(src))
+		copy(out, src)
+		out[len(out)-1] = val
+		return out
+	}
+
+	series.CPU = replaceTail(series.CPU, p.gChartCPU.Value())
+	series.Mem = replaceTail(series.Mem, p.gChartMem.Value())
+	series.NetRx = replaceTail(series.NetRx, p.gChartNetRx.Value())
+	series.NetTx = replaceTail(series.NetTx, p.gChartNetTx.Value())
+	series.DiskRd = replaceTail(series.DiskRd, p.gChartDiskRd.Value())
+	series.DiskWr = replaceTail(series.DiskWr, p.gChartDiskWr.Value())
+	return series
+}
+
+func (p *OverviewPage) renderHealthFleetPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
 	s := snap.Summary
-	score := s.HealthScore
+	innerW := max(20, w-2)
+
+	score := int(math.Round(p.gHealth.Value() * 100))
 	statusLabel := "HEALTHY"
 	glyph := "●"
-	if score < 50 {
+	if s.HealthScore < 50 {
 		statusLabel = "CRITICAL"
 		glyph = "✕"
-	} else if score < 80 {
+	} else if s.HealthScore < 80 {
 		statusLabel = "DEGRADED"
 		glyph = "▲"
 	}
-
-	hc := theme.HealthColor(score)
-	barW := clampInt(w-32, 8, 22)
-	scoreLine := fmt.Sprintf(" %s %s  %s  %s",
-		theme.StyleFG(hc).Bold(true).Render(glyph),
-		theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%d / 100", score)),
-		theme.StyleFG(hc).Bold(true).Render(statusLabel),
-		bt.RenderMeter(theme, p.gHealth.Value(), barW, false, hc),
-	)
+	hc := theme.HealthColor(s.HealthScore)
 
 	sliText := "n/a"
 	if s.SLIAvailable {
@@ -419,31 +473,92 @@ func (p *OverviewPage) renderHealthPanel(theme bt.Theme, w, h int, snap *snapsho
 		ksmText = theme.StyleFG(theme.OK).Render("active")
 	}
 
-	srcName := snap.Cluster.MetricsSource
-	if srcName == "" {
-		srcName = "none"
+	// Narrow single-column summary when terminal < 92 cols.
+	if w < 92 {
+		barW := clampInt(innerW-28, 6, 18)
+		lines := []string{
+			fmt.Sprintf(" %s %s %s  %s",
+				theme.StyleFG(hc).Bold(true).Render(glyph),
+				theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%d/100", score)),
+				theme.StyleFG(hc).Bold(true).Render(statusLabel),
+				bt.RenderMeter(theme, p.gHealth.Value(), barW, false, hc)),
+			fmt.Sprintf(" Nodes %d/%d · Pods %d/%d · Deploys %d/%d · SLIs %s · KSM %s",
+				s.NodesReady, s.NodesCount, s.PodsRunning, s.PodsAvailable,
+				s.DeploymentsReady, s.DeploymentsTotal, sliText, ksmText),
+			" " + theme.StyleFG(theme.Muted).Render("Signals: ") + p.buildSignalPills(theme, snap),
+		}
+		return bt.RenderPanel(theme, bt.PanelOpts{
+			Title:      "Cluster Health & Fleet",
+			RightTitle: fmt.Sprintf("%d ns · %d ctrs", s.Namespaces, s.ContainerCount),
+			Width:      w,
+			Height:     h,
+			Focused:    p.focus == focusHealth,
+		}, strings.Join(lines, "\n"))
 	}
-	metaLine := fmt.Sprintf(" %s %s · %s %s · %s %s · %s %s",
-		theme.StyleFG(theme.Muted).Render("Up"),
-		theme.StyleFG(theme.Text).Render(format.Uptime(s.Uptime)),
-		theme.StyleFG(theme.Muted).Render("Src"),
-		theme.StyleFG(theme.Accent).Render(srcName),
-		theme.StyleFG(theme.Muted).Render("SLIs"),
-		sliText,
-		theme.StyleFG(theme.Muted).Render("KSM"),
-		ksmText,
-	)
 
-	signalsLine := " " + theme.StyleFG(theme.Muted).Render("Signals: ") + p.buildSignalPills(theme, snap)
+	// Full-width internal 2-column split with subtle vertical divider.
+	leftW := (innerW - 3) / 2
+	rightW := innerW - 3 - leftW
+	div := theme.StyleFG(theme.Border).Render(" │ ")
+	if theme.Monochrome {
+		div = " │ "
+	}
 
-	body := strings.Join([]string{scoreLine, metaLine, signalsLine}, "\n")
+	healthBarW := clampInt(leftW-27, 8, 22)
+	miniBarW := clampInt((leftW-24)/2, 6, 12)
+	cpuRatio := p.gClusterCPU.Value()
+	memRatio := p.gClusterMem.Value()
+
+	leftLines := []string{
+		fmt.Sprintf(" %s %s  %s  %s",
+			theme.StyleFG(hc).Bold(true).Render(glyph),
+			theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%d / 100", score)),
+			theme.StyleFG(hc).Bold(true).Render(statusLabel),
+			bt.RenderMeter(theme, p.gHealth.Value(), healthBarW, false, hc),
+		),
+		fmt.Sprintf(" %s %s · %s %s · %s %s",
+			theme.StyleFG(theme.Muted).Render("Uptime"),
+			theme.StyleFG(theme.Text).Render(format.Uptime(s.Uptime)),
+			theme.StyleFG(theme.Muted).Render("SLIs"),
+			sliText,
+			theme.StyleFG(theme.Muted).Render("KSM"),
+			ksmText,
+		),
+		" " + theme.StyleFG(theme.Muted).Render("Signals: ") + p.buildSignalPills(theme, snap),
+		fmt.Sprintf(" %s %s %4.0f%%  %s %s %4.0f%%",
+			theme.StyleFG(theme.Muted).Render("CPU"),
+			bt.RenderMeter(theme, cpuRatio, miniBarW, true, nil),
+			cpuRatio*100,
+			theme.StyleFG(theme.Muted).Render("MEM"),
+			bt.RenderMeter(theme, memRatio, miniBarW, true, nil),
+			memRatio*100,
+		),
+	}
+
+	fleetBarW := clampInt(rightW-30, 8, 22)
+	rightLines := []string{
+		p.renderFleetRow(theme, "Nodes", fmt.Sprintf("%d/%d Ready", s.NodesReady, s.NodesCount), p.gNodes.Value(), fleetBarW, theme.OK),
+		p.renderFleetRow(theme, "Pods", fmt.Sprintf("%d/%d Run", s.PodsRunning, s.PodsAvailable), p.gPods.Value(), fleetBarW, theme.Accent),
+		p.renderFleetRow(theme, "Deploys", fmt.Sprintf("%d/%d Ready", s.DeploymentsReady, s.DeploymentsTotal), p.gDeploys.Value(), fleetBarW, theme.OK),
+		fmt.Sprintf(" %-8s %s",
+			theme.StyleFG(theme.Muted).Render("Extra"),
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("Jobs %d · Cron %d · STS %d · DS %d/%d",
+				s.JobsCount, s.CronJobsCount, s.StatefulSetsReady, s.DaemonSetsReady, s.DaemonSetsDesired)),
+		),
+	}
+
+	rows := make([]string, len(leftLines))
+	for i := range leftLines {
+		rows[i] = bt.FitLine(leftLines[i], leftW) + div + bt.FitLine(rightLines[i], rightW)
+	}
+
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:      "Cluster Health",
-		RightTitle: fmt.Sprintf("%d ns", s.Namespaces),
+		Title:      "Cluster Health & Fleet",
+		RightTitle: fmt.Sprintf("%d ns · %d ctrs · %d rst", s.Namespaces, s.ContainerCount, s.ContainerRestarts),
 		Width:      w,
 		Height:     h,
 		Focused:    p.focus == focusHealth,
-	}, body)
+	}, strings.Join(rows, "\n"))
 }
 
 func (p *OverviewPage) buildSignalPills(theme bt.Theme, snap *snapshot.Snapshot) string {
@@ -473,32 +588,9 @@ func (p *OverviewPage) buildSignalPills(theme bt.Theme, snap *snapshot.Snapshot)
 	return strings.Join(pills, theme.StyleFG(theme.Subtle).Render(" · "))
 }
 
-func (p *OverviewPage) renderFleetPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
-	s := snap.Summary
-	barW := clampInt(w-34, 8, 22)
-
-	rows := []string{
-		p.renderFleetRow(theme, "Nodes", fmt.Sprintf("%d/%d Ready", s.NodesReady, s.NodesCount), p.gNodes.Value(), barW, theme.OK),
-		p.renderFleetRow(theme, "Pods", fmt.Sprintf("%d/%d Run", s.PodsRunning, s.PodsAvailable), p.gPods.Value(), barW, theme.Accent),
-		p.renderFleetRow(theme, "Deploys", fmt.Sprintf("%d/%d Ready", s.DeploymentsReady, s.DeploymentsTotal), p.gDeploys.Value(), barW, theme.OK),
-		fmt.Sprintf(" %-8s %s",
-			theme.StyleFG(theme.Muted).Render("Extra"),
-			theme.StyleFG(theme.Text).Render(fmt.Sprintf("Jobs %d · Cron %d · STS %d · DS %d/%d",
-				s.JobsCount, s.CronJobsCount, s.StatefulSetsReady, s.DaemonSetsReady, s.DaemonSetsDesired)),
-		),
-	}
-
-	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:      "Fleet Status",
-		RightTitle: fmt.Sprintf("%d ctrs · %d rst", s.ContainerCount, s.ContainerRestarts),
-		Width:      w,
-		Height:     h,
-	}, strings.Join(rows, "\n"))
-}
-
 func (p *OverviewPage) renderFleetRow(theme bt.Theme, label, counts string, ratio float64, barW int, col color.Color) string {
 	pct := int(math.Round(ratio * 100))
-	return fmt.Sprintf(" %-8s %-13s %s %s",
+	return fmt.Sprintf(" %-8s %-12s %s %s",
 		theme.StyleFG(theme.Muted).Render(label),
 		theme.StyleFG(theme.Text).Render(counts),
 		bt.RenderMeter(theme, ratio, barW, false, col),
@@ -508,7 +600,7 @@ func (p *OverviewPage) renderFleetRow(theme bt.Theme, label, counts string, rati
 
 func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
 	s := snap.Summary
-	cpuPct := safeRatio(float64(s.UsageCPUMillis), float64(s.AllocatableCPUMillis)) * 100
+	cpuPct := p.gChartCPU.Value()
 	reqPct := safeRatio(float64(s.RequestedCPUMillis), float64(s.AllocatableCPUMillis)) * 100
 	win := overviewTimeWindows[p.windowIdx]
 
@@ -552,7 +644,7 @@ func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.S
 
 func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
 	s := snap.Summary
-	memPct := safeRatio(float64(s.UsageMemoryBytes), float64(s.AllocatableMemoryBytes)) * 100
+	memPct := p.gChartMem.Value()
 	reqPct := safeRatio(float64(s.RequestedMemoryBytes), float64(s.AllocatableMemoryBytes)) * 100
 	win := overviewTimeWindows[p.windowIdx]
 
@@ -595,7 +687,6 @@ func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.S
 }
 
 func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
-	s := snap.Summary
 	chart := bt.RenderMirrorChart(theme, series.NetRx, series.NetTx, bt.MirrorChartOpts{
 		Width:       max(10, w-2),
 		Height:      max(2, h-2),
@@ -610,7 +701,7 @@ func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.S
 	}
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:      "Network I/O",
-		RightTitle: fmt.Sprintf("↓%s  ↑%s", format.BytesRate(s.NetworkRxRateBytesPerS), format.BytesRate(s.NetworkTxRateBytesPerS)),
+		RightTitle: fmt.Sprintf("↓%s  ↑%s", format.BytesRate(p.gChartNetRx.Value()), format.BytesRate(p.gChartNetTx.Value())),
 		FooterLeft: footerLeft,
 		Width:      w,
 		Height:     h,
@@ -633,7 +724,7 @@ func (p *OverviewPage) renderDiskPanel(theme bt.Theme, w, h int, snap *snapshot.
 	}
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:      "Disk I/O",
-		RightTitle: fmt.Sprintf("R:%s  W:%s", format.BytesRate(s.DiskReadRateBytesPerS), format.BytesRate(s.DiskWriteRateBytesPerS)),
+		RightTitle: fmt.Sprintf("R:%s  W:%s", format.BytesRate(p.gChartDiskRd.Value()), format.BytesRate(p.gChartDiskWr.Value())),
 		FooterLeft: footerLeft,
 		Width:      w,
 		Height:     h,
@@ -641,16 +732,16 @@ func (p *OverviewPage) renderDiskPanel(theme bt.Theme, w, h int, snap *snapshot.
 }
 
 func (p *OverviewPage) renderPSIPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
-	barW := clampInt(w-32, 8, 22)
+	barW := clampInt(w-32, 8, 24)
 	rows := []string{
 		p.renderPressureRow(theme, "CPU Stall", p.gCPUStall.Value(), barW, 5, 15),
-		p.renderPressureRow(theme, "MEM Stall", p.gMemStall.Value(), barW, 5, 15),
+		p.renderPressureRow(theme, "MEM Stall", p.gMemStall.Value(), barW, 3, 10),
 		p.renderPressureRow(theme, "I/O Stall", p.gIOStall.Value(), barW, 5, 15),
 		p.renderPressureRow(theme, "CFS Throt", p.gCFSThrot.Value(), barW, 10, 25),
 	}
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:      "Kernel Pressure (PSI & CFS)",
-		RightTitle: fmt.Sprintf("avg %d nodes", snap.Summary.NodesCount),
+		RightTitle: fmt.Sprintf("avg %d nodes · 0-25%% scale", snap.Summary.NodesCount),
 		Width:      w,
 		Height:     h,
 		Focused:    p.focus == focusPSI,
@@ -659,6 +750,8 @@ func (p *OverviewPage) renderPSIPanel(theme bt.Theme, w, h int, snap *snapshot.S
 
 func (p *OverviewPage) renderPressureRow(theme bt.Theme, label string, ratio float64, barW int, warnPct, critPct float64) string {
 	pct := ratio * 100
+	// Scale bars against 0-25% saturation for 4x resolution and responsive spring glide.
+	visualRatio := math.Min(1.0, pct/25.0)
 	status := theme.StyleFG(theme.OK).Render("● ok")
 	if pct >= critPct {
 		status = theme.StyleFG(theme.Crit).Bold(true).Render("✕ crit")
@@ -667,7 +760,7 @@ func (p *OverviewPage) renderPressureRow(theme bt.Theme, label string, ratio flo
 	}
 	return fmt.Sprintf(" %-10s %s %5.1f%%  %s",
 		theme.StyleFG(theme.Muted).Render(label),
-		bt.RenderMeter(theme, ratio, barW, true, nil),
+		bt.RenderMeter(theme, visualRatio, barW, true, nil),
 		pct,
 		status,
 	)

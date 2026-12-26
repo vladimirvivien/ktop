@@ -51,6 +51,18 @@ func TestSmoothGauge_SettlesToIdle(t *testing.T) {
 	if g.Value() != 0.85 {
 		t.Fatalf("expected settled value 0.85, got %f", g.Value())
 	}
+
+	// Verify large-magnitude byte-rate targets also settle quickly via relative tolerance.
+	rateGauge := NewSmoothGauge()
+	rateGauge.SetTarget(1_500_000, false)
+	rateGauge.SetTarget(4_200_000, true)
+	rateSteps := 0
+	for rateGauge.Step() && rateSteps < 120 {
+		rateSteps++
+	}
+	if rateGauge.Active() {
+		t.Fatalf("expected byte-rate gauge to settle within 120 frames, val=%f", rateGauge.Value())
+	}
 }
 
 func TestChartsAndModal_MonochromeAndDimensions(t *testing.T) {
@@ -101,7 +113,21 @@ func TestRenderTopBarToastAndTable_Geometry(t *testing.T) {
 	}
 
 	for _, w := range []int{80, 120, 160} {
-		bar := RenderTopBar(theme, w, tabs, 0, "kind · v1.37 · ns:all")
+		hdr := RenderInfoHeader(theme, w, InfoHeaderOpts{
+			Context:    "kind-dev",
+			K8sVersion: "v1.37.2",
+			User:       "admin",
+			Namespace:  "all",
+			Metrics:    "prometheus",
+			MetricsOK:  true,
+			Badge:      "● LIVE",
+			BadgeLevel: ToastSuccess,
+		})
+		if got := lipgloss.Width(hdr); got != w {
+			t.Fatalf("RenderInfoHeader(width=%d) visual width = %d, want %d", w, got, w)
+		}
+
+		bar := RenderTopBar(theme, w, tabs, 0, "")
 		if got := lipgloss.Width(bar); got != w {
 			t.Fatalf("RenderTopBar(width=%d) visual width = %d, want %d", w, got, w)
 		}
