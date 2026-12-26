@@ -127,6 +127,10 @@ func (p *OverviewPage) Title() string      { return "Overview" }
 func (p *OverviewPage) ShortTitle() string { return "Ovw" }
 func (p *OverviewPage) Key() string        { return "1" }
 
+func (p *OverviewPage) IsEditing() bool                                   { return false }
+func (p *OverviewPage) HandleEscape() bool                                { return false }
+func (p *OverviewPage) RenderOverlay(_ bt.Theme, _, _ int) string         { return "" }
+
 func (p *OverviewPage) allGauges() []*bt.SmoothGauge {
 	return []*bt.SmoothGauge{
 		&p.gHealth, &p.gNodes, &p.gPods,

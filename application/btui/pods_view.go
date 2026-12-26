@@ -1,0 +1,467 @@
+package btui
+
+import (
+	"fmt"
+	"sort"
+	"strings"
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+	"github.com/vladimirvivien/ktop/config"
+	"github.com/vladimirvivien/ktop/internal/format"
+	"github.com/vladimirvivien/ktop/internal/history"
+	"github.com/vladimirvivien/ktop/internal/snapshot"
+	"github.com/vladimirvivien/ktop/ui/bt"
+)
+
+// PodsPage implements [3] Pods with a proportional 25% Summary / 75% Table layout,
+// identity-based selection, column picker ('='), sort hotkeys, '/' filter, and '[x]' expand.
+type PodsPage struct {
+	table      *bt.TableModel
+	expanded   bool
+	lastSnap   *snapshot.Snapshot
+	lastTheme  bt.Theme
+	hasTheme   bool
+	persistCol bool
+	namespace  string
+
+	gRunning bt.SmoothGauge
+	gCPU     bt.SmoothGauge
+	gMem     bt.SmoothGauge
+}
+
+// NewPodsPage constructs a PodsPage honoring CLI/config column and sort preferences.
+func NewPodsPage(showAll bool, visibleCols []string, sortCol string, sortAsc bool, persist bool) *PodsPage {
+	cols := []bt.ColumnDef{
+		{ID: "NAMESPACE", Title: "NAMESPACE", Description: config.ColumnDescriptions["NAMESPACE"], Width: 13, Priority: 0, SortHotkey: "n", DefaultVisible: true},
+		{ID: "POD", Title: "POD", Description: config.ColumnDescriptions["POD"], Width: 24, FlexWeight: 2, Priority: 0, SortHotkey: "p", DefaultVisible: true},
+		{ID: "READY", Title: "READY", Description: config.ColumnDescriptions["READY"], Width: 6, AlignRight: true, Priority: 1, DefaultVisible: true},
+		{ID: "STATUS", Title: "STATUS", Description: "Pod phase or waiting reason", Width: 14, Priority: 0, SortHotkey: "s", DefaultVisible: true},
+		{ID: "RST", Title: "RST", Description: "Container restart count", Width: 5, AlignRight: true, Priority: 1, SortHotkey: "r", DefaultVisible: true},
+		{ID: "AGE", Title: "AGE", Description: config.ColumnDescriptions["AGE"], Width: 6, AlignRight: true, Priority: 1, SortHotkey: "a", DefaultVisible: true},
+		{ID: "VOLS", Title: "VOLS", Description: "Mounted volumes count", Width: 5, AlignRight: true, Priority: 2, DefaultVisible: false},
+		{ID: "IP", Title: "IP", Description: "Pod IP address", Width: 14, Priority: 2, DefaultVisible: false},
+		{ID: "NODE", Title: "NODE", Description: config.ColumnDescriptions["NODE"], Width: 15, Priority: 2, DefaultVisible: false},
+		{ID: "CPU", Title: "CPU", Description: "Live pod CPU usage", Width: 8, AlignRight: true, Priority: 0, SortHotkey: "c", DefaultVisible: true},
+		{ID: "MEMORY", Title: "MEM", Description: config.ColumnDescriptions["MEMORY"], Width: 9, AlignRight: true, Priority: 0, SortHotkey: "m", DefaultVisible: true},
+		{ID: "STALL", Title: "STALL", Description: "Pod PSI stall percentage", Width: 7, AlignRight: true, Priority: 2, DefaultVisible: false},
+		{ID: "THROTTLE", Title: "THROT", Description: config.ColumnDescriptions["THROTTLE"], Width: 7, AlignRight: true, Priority: 2, DefaultVisible: false},
+	}
+
+	if sortCol == "" {
+		sortCol = "POD"
+		sortAsc = true
+	}
+	tm := bt.NewTableModel(cols, sortCol, sortAsc)
+	if showAll {
+		tm.ShowAllColumns()
+	} else if len(visibleCols) > 0 {
+		tm.SetVisibleColumns(visibleCols)
+	}
+
+	return &PodsPage{
+		table:      tm,
+		persistCol: persist,
+		gRunning:   bt.NewSmoothGauge(),
+		gCPU:       bt.NewSmoothGauge(),
+		gMem:       bt.NewSmoothGauge(),
+	}
+}
+
+func (p *PodsPage) ID() string         { return "pods" }
+func (p *PodsPage) Title() string      { return "Pods" }
+func (p *PodsPage) ShortTitle() string { return "Pod" }
+func (p *PodsPage) Key() string        { return "3" }
+
+func (p *PodsPage) IsEditing() bool { return p.table.IsEditing() }
+
+// SetNamespace scopes displayed pods to ns ("" or "all" shows all namespaces).
+func (p *PodsPage) SetNamespace(ns string) {
+	p.namespace = ns
+	p.syncRows()
+}
+
+func (p *PodsPage) HandleEscape() bool {
+	if p.table.IsEditing() {
+		p.table.HandleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+		return true
+	}
+	if p.table.FilterQuery() != "" {
+		p.table.SetFilter("")
+		return true
+	}
+	if p.expanded {
+		p.expanded = false
+		return true
+	}
+	return false
+}
+
+func (p *PodsPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, animate bool) {
+	p.lastSnap = snap
+	if snap == nil {
+		return
+	}
+	s := snap.Summary
+	p.gRunning.SetTarget(safeRatio(float64(s.PodsRunning), float64(max(s.PodsAvailable, len(snap.Pods)))), animate)
+	p.gCPU.SetTarget(safeRatio(float64(s.UsageCPUMillis), float64(s.AllocatableCPUMillis)), animate)
+	p.gMem.SetTarget(safeRatio(float64(s.UsageMemoryBytes), float64(s.AllocatableMemoryBytes)), animate)
+	p.syncRows()
+}
+
+func (p *PodsPage) HasActiveAnimations() bool {
+	return p.gRunning.Active() || p.gCPU.Active() || p.gMem.Active()
+}
+
+func (p *PodsPage) StepAnimations() bool {
+	a := p.gRunning.Step()
+	a = p.gCPU.Step() || a
+	a = p.gMem.Step() || a
+	return a
+}
+
+func (p *PodsPage) SnapAnimations() {
+	p.gRunning.Snap()
+	p.gCPU.Snap()
+	p.gMem.Snap()
+}
+
+func (p *PodsPage) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	prevSort, prevAsc := p.table.SortState()
+	handled, action := p.table.HandleKey(msg)
+	if !handled {
+		return false, nil
+	}
+	newSort, newAsc := p.table.SortState()
+	if newSort != prevSort || newAsc != prevAsc {
+		p.syncRows()
+	}
+	return true, p.handleAction(action)
+}
+
+func (p *PodsPage) handleAction(action bt.TableAction) tea.Cmd {
+	switch action {
+	case bt.TableActionExpand:
+		p.expanded = !p.expanded
+	case bt.TableActionSelect:
+		if item, ok := p.table.Selected(); ok {
+			ns, name, _ := strings.Cut(item.Key, "/")
+			return func() tea.Msg {
+				return OpenInspectorMsg{Target: InspectorTarget{Kind: InspectorPod, Namespace: ns, Name: name}}
+			}
+		}
+	case bt.TableActionYank:
+		if item, ok := p.table.Selected(); ok {
+			return copyAndToastCmd("pod/"+item.Key, item.Key)
+		}
+	case bt.TableActionColumnsChanged:
+		if p.persistCol {
+			cols := p.table.VisibleColumnIDs()
+			_ = config.SaveOverviewColumns(nil, cols)
+		}
+		return toastCmd(bt.ToastInfo, "Pods Columns", "Updated visible pod columns", 2*time.Second)
+	}
+	return nil
+}
+
+func (p *PodsPage) summaryHeight(bodyH int) int {
+	if p.expanded || bodyH < 12 {
+		return 0
+	}
+	return clampInt(bodyH/4, 5, 8)
+}
+
+func (p *PodsPage) HandleMouseClick(_, y, _, bodyH int) tea.Cmd {
+	if p.table.IsPickerOpen() {
+		return nil
+	}
+	sumH := p.summaryHeight(bodyH)
+	if y < sumH {
+		return nil
+	}
+	tableH := max(3, bodyH-sumH-2)
+	relY := y - sumH - 1
+	action := p.table.HandleMouseClick(relY, tableH, false)
+	return p.handleAction(action)
+}
+
+func (p *PodsPage) HandleMouseWheel(_, y, _, bodyH int, up bool) tea.Cmd {
+	if p.table.IsPickerOpen() {
+		return nil
+	}
+	if y >= p.summaryHeight(bodyH) {
+		p.table.HandleMouseWheel(up)
+	}
+	return nil
+}
+
+func (p *PodsPage) RenderOverlay(theme bt.Theme, w, h int) string {
+	if p.table.IsPickerOpen() {
+		return p.table.RenderColumnPicker(theme, "Pods", w, h)
+	}
+	return ""
+}
+
+func (p *PodsPage) KeyHints() []bt.KeyHint {
+	if p.table.IsPickerOpen() {
+		return []bt.KeyHint{
+			{Key: "space", Label: "toggle"},
+			{Key: "a/d", Label: "all/def"},
+			{Key: "↵", Label: "apply"},
+			{Key: "esc", Label: "close"},
+		}
+	}
+	return []bt.KeyHint{
+		{Key: "n/p/s/r/c/m", Label: "sort"},
+		{Key: "/", Label: "filter"},
+		{Key: "=", Label: "cols"},
+		{Key: "x", Label: "expand"},
+		{Key: "y", Label: "copy"},
+		{Key: "↵", Label: "inspect"},
+	}
+}
+
+func (p *PodsPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *history.Store) string {
+	if !p.hasTheme || p.lastTheme.Name != theme.Name || p.lastTheme.Monochrome != theme.Monochrome {
+		p.lastTheme = theme
+		p.hasTheme = true
+		p.syncRows()
+	}
+
+	sumH := p.summaryHeight(h)
+	listH := max(4, h-sumH)
+
+	vis, total := p.table.Count()
+	title := fmt.Sprintf("Pods (%d)", total)
+	if vis != total {
+		title = fmt.Sprintf("Pods (%d/%d)", vis, total)
+	}
+	if p.expanded {
+		title += " [expanded]"
+	}
+
+	sortCol, sortAsc := p.table.SortState()
+	arrow := "▲"
+	if !sortAsc {
+		arrow = "▼"
+	}
+	listPanel := bt.RenderPanel(theme, bt.PanelOpts{
+		Title:       title,
+		RightTitle:  fmt.Sprintf("sort %s %s", sortCol, arrow),
+		FooterLeft:  "/ filter · = columns · y copy · x expand",
+		FooterRight: fmt.Sprintf("%d cols", len(p.table.VisibleColumnIDs())),
+		Width:       w,
+		Height:      listH,
+		Focused:     true,
+	}, p.table.View(theme, max(16, w-2), max(2, listH-2), true, false, "No pods matching filter"))
+
+	if sumH == 0 {
+		return listPanel
+	}
+	return p.renderSummary(theme, w, sumH, snap) + "\n" + listPanel
+}
+
+func (p *PodsPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
+	s := snap.Summary
+	var running, pending, failed, crashLoop, throttled int
+	for _, pod := range snap.Pods {
+		switch pod.Status {
+		case "Running":
+			running++
+		case "Pending", "ContainerCreating", "PodInitializing":
+			pending++
+		case "CrashLoopBackOff":
+			crashLoop++
+		default:
+			if isUnhealthyPodStatus(pod.Status) {
+				failed++
+			}
+		}
+		if pod.CPUThrottledPct >= 10 {
+			throttled++
+		}
+	}
+
+	innerW := max(20, w-2)
+	leftW := (innerW - 3) / 2
+	rightW := innerW - 3 - leftW
+	div := theme.StyleFG(theme.Border).Render(" │ ")
+	if theme.Monochrome {
+		div = " │ "
+	}
+
+	barW := clampInt(min(leftW, rightW)-28, 8, 18)
+	failText := theme.StyleFG(theme.OK).Render("0")
+	if failed+crashLoop > 0 {
+		failText = theme.StyleFG(theme.Crit).Bold(true).Render(fmt.Sprintf("%d", failed+crashLoop))
+	}
+	oomText := theme.StyleFG(theme.OK).Render("0")
+	if s.OOMKillCount > 0 {
+		oomText = theme.StyleFG(theme.Crit).Bold(true).Render(fmt.Sprintf("%d", s.OOMKillCount))
+	}
+
+	left := []string{
+		fmt.Sprintf(" %s %s %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "Running")),
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-8s", fmt.Sprintf("%d/%d", running, len(snap.Pods)))),
+			bt.RenderMeter(theme, p.gRunning.Value(), barW, false, theme.Accent),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gRunning.Value()*100))),
+		fmt.Sprintf(" %s %d · %s %s · %s %s · %s %d",
+			theme.StyleFG(theme.Muted).Render("Pending:"), pending,
+			theme.StyleFG(theme.Muted).Render("Fail/CLB:"), failText,
+			theme.StyleFG(theme.Muted).Render("OOMs:"), oomText,
+			theme.StyleFG(theme.Muted).Render("Rst:"), s.ContainerRestarts),
+		fmt.Sprintf(" %s %d · %s %d · %s %d",
+			theme.StyleFG(theme.Muted).Render("Throttled(>=10%):"), throttled,
+			theme.StyleFG(theme.Muted).Render("ProbeFail:"), s.ProbeFailingPods,
+			theme.StyleFG(theme.Muted).Render("Ctrs:"), s.ContainerCount),
+	}
+
+	right := []string{
+		fmt.Sprintf(" %s %s %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.UsageCPUMillis)+"/"+format.Cores(s.RequestedCPUMillis)+"c")),
+			bt.RenderMeter(theme, p.gCPU.Value(), barW, true, nil),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gCPU.Value()*100))),
+		fmt.Sprintf(" %s %s %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.UsageMemoryBytes)+"/"+format.Bytes(s.RequestedMemoryBytes))),
+			bt.RenderMeter(theme, p.gMem.Value(), barW, true, nil),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gMem.Value()*100))),
+		fmt.Sprintf(" %s %d namespaces · Metrics: %s",
+			theme.StyleFG(theme.Muted).Render("Scope:"), s.Namespaces, emptyDash(snap.Cluster.MetricsSource)),
+	}
+
+	lines := make([]string, len(left))
+	for i := range left {
+		lines[i] = bt.FitLine(left[i], leftW) + div + bt.FitLine(right[i], rightW)
+	}
+
+	return bt.RenderPanel(theme, bt.PanelOpts{
+		Title:      "Pods Summary",
+		RightTitle: fmt.Sprintf("%d total", len(snap.Pods)),
+		Width:      w,
+		Height:     h,
+	}, strings.Join(lines, "\n"))
+}
+
+func (p *PodsPage) syncRows() {
+	if p.lastSnap == nil {
+		return
+	}
+	theme := p.lastTheme
+	if !p.hasTheme {
+		theme = bt.ResolveTheme(bt.ThemeDark, true)
+	}
+
+	nsFilter := strings.TrimSpace(p.namespace)
+	if strings.EqualFold(nsFilter, "all") {
+		nsFilter = ""
+	}
+
+	pods := make([]snapshot.PodData, 0, len(p.lastSnap.Pods))
+	for _, pod := range p.lastSnap.Pods {
+		if nsFilter != "" && pod.Namespace != nsFilter {
+			continue
+		}
+		pods = append(pods, pod)
+	}
+
+	sortCol, sortAsc := p.table.SortState()
+	sort.SliceStable(pods, func(i, j int) bool {
+		a, b := pods[i], pods[j]
+		var less bool
+		switch sortCol {
+		case "NAMESPACE":
+			if a.Namespace != b.Namespace {
+				less = a.Namespace < b.Namespace
+			} else {
+				less = a.Name < b.Name
+			}
+		case "STATUS":
+			less = a.Status < b.Status
+		case "RST":
+			less = a.Restarts < b.Restarts
+		case "AGE":
+			less = a.CreationTime.After(b.CreationTime)
+		case "NODE":
+			less = a.Node < b.Node
+		case "CPU":
+			less = a.UsageCPUMillis < b.UsageCPUMillis
+		case "MEMORY":
+			less = a.UsageMemoryBytes < b.UsageMemoryBytes
+		case "STALL":
+			less = maxPSIPct(a.PSI) < maxPSIPct(b.PSI)
+		case "THROTTLE":
+			less = a.CPUThrottledPct < b.CPUThrottledPct
+		default:
+			less = a.Name < b.Name
+		}
+		if sortAsc {
+			return less
+		}
+		return !less
+	})
+
+	items := make([]bt.TableItem, len(pods))
+	for i, pod := range pods {
+		stCol := theme.OK
+		stGlyph := "● "
+		if isUnhealthyPodStatus(pod.Status) {
+			stCol = theme.Crit
+			stGlyph = "✕ "
+		} else if pod.Status != "Running" && pod.Status != "Succeeded" && pod.Status != "Completed" {
+			stCol = theme.Warn
+			stGlyph = "▲ "
+		}
+
+		rstCell := fmt.Sprintf("%d", pod.Restarts)
+		if pod.Restarts >= 5 {
+			rstCell = theme.StyleFG(theme.Crit).Bold(true).Render(rstCell)
+		} else if pod.Restarts > 0 {
+			rstCell = theme.StyleFG(theme.Warn).Render(rstCell)
+		}
+
+		throtCell := theme.StyleFG(theme.Muted).Render("·")
+		if pod.CPUThrottledPct >= 0.1 {
+			col := theme.OK
+			if pod.CPUThrottledPct >= 25 {
+				col = theme.Crit
+			} else if pod.CPUThrottledPct >= 10 {
+				col = theme.Warn
+			}
+			throtCell = theme.StyleFG(col).Render(fmt.Sprintf("%.1f%%", pod.CPUThrottledPct))
+		}
+
+		stallVal := maxPSIPct(pod.PSI)
+		stallCell := theme.StyleFG(theme.Muted).Render("·")
+		if stallVal >= 0.1 {
+			stallCell = theme.StyleFG(theme.Warn).Render(fmt.Sprintf("%.1f%%", stallVal))
+		}
+
+		key := pod.Namespace + "/" + pod.Name
+		items[i] = bt.TableItem{
+			Key:      key,
+			CopyText: key,
+			SearchText: strings.ToLower(strings.Join([]string{
+				pod.Namespace, pod.Name, pod.Status, pod.Node, pod.IP,
+			}, " ")),
+			Cells: map[string]string{
+				"NAMESPACE": theme.StyleFG(theme.Muted).Render(pod.Namespace),
+				"POD":       theme.StyleFG(theme.Text).Render(pod.Name),
+				"READY":     fmt.Sprintf("%d/%d", pod.ReadyContainers, pod.TotalContainers),
+				"STATUS":    theme.StyleFG(stCol).Render(stGlyph + pod.Status),
+				"RST":       rstCell,
+				"AGE":       emptyDash(pod.TimeSince),
+				"VOLS":      fmt.Sprintf("%d", pod.Volumes),
+				"IP":        emptyDash(pod.IP),
+				"NODE":      emptyDash(pod.Node),
+				"CPU":       fmt.Sprintf("%dm", pod.UsageCPUMillis),
+				"MEMORY":    format.Bytes(pod.UsageMemoryBytes),
+				"STALL":     stallCell,
+				"THROTTLE":  throtCell,
+			},
+		}
+	}
+	p.table.SetItems(items)
+}

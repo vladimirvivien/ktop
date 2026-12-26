@@ -39,9 +39,12 @@ func (p *placeholderPage) ApplySnapshot(*snapshot.Snapshot, *history.Store, bool
 func (p *placeholderPage) StepAnimations() bool                                   { return false }
 func (p *placeholderPage) SnapAnimations()                                        {}
 func (p *placeholderPage) HasActiveAnimations() bool                              { return false }
+func (p *placeholderPage) IsEditing() bool                                        { return false }
+func (p *placeholderPage) HandleEscape() bool                                     { return false }
 func (p *placeholderPage) HandleKey(tea.KeyPressMsg) (bool, tea.Cmd)              { return false, nil }
 func (p *placeholderPage) HandleMouseClick(int, int, int, int) tea.Cmd            { return nil }
 func (p *placeholderPage) HandleMouseWheel(int, int, int, int, bool) tea.Cmd      { return nil }
+func (p *placeholderPage) RenderOverlay(_ bt.Theme, _, _ int) string              { return "" }
 func (p *placeholderPage) KeyHints() []bt.KeyHint                                 { return nil }
 
 func (p *placeholderPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *history.Store) string {

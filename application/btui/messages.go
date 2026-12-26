@@ -52,6 +52,21 @@ type OpenInspectorMsg struct {
 	Target InspectorTarget
 }
 
+// ToastMsg requests displaying a transient toast banner from any page or modal.
+type ToastMsg struct {
+	Opts bt.ToastOpts
+	TTL  time.Duration
+}
+
+// LogBatchMsg delivers a batched slice of container log lines (flushed at 50ms)
+// from a live k8s.LogStreamer into the active Pod Inspector modal.
+type LogBatchMsg struct {
+	StreamID int
+	Lines    []string
+	Err      error
+	Done     bool
+}
+
 type toastExpireMsg struct {
 	id int
 }
@@ -72,9 +87,12 @@ type PageModel interface {
 	SnapAnimations()
 	HasActiveAnimations() bool
 
+	IsEditing() bool
+	HandleEscape() bool
 	HandleKey(msg tea.KeyPressMsg) (handled bool, cmd tea.Cmd)
 	HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd
 	HandleMouseWheel(x, y, bodyW, bodyH int, up bool) tea.Cmd
+	RenderOverlay(theme bt.Theme, w, h int) string
 
 	KeyHints() []bt.KeyHint
 	View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, hist *history.Store) string

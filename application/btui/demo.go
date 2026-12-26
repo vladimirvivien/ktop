@@ -343,6 +343,35 @@ func (g *DemoGenerator) NextSnapshot(now time.Time) *snapshot.Snapshot {
 		Nodes:  nodes,
 		Pods:   pods,
 		Events: events,
+		Workloads: &snapshot.WorkloadsData{
+			HasMetrics: true,
+			Deployments: []snapshot.DeploymentData{
+				{Namespace: "prod", Name: "api-server", Desired: 3, Ready: 3, Updated: 3, Available: 3, Age: "14d", Status: "Ready", Strategy: "RollingUpdate", UsageCPUMillis: apiCPU, UsageMemBytes: 412 * 1024 * 1024, HasUsageCPU: true, HasUsageMem: true},
+				{Namespace: "prod", Name: "web-frontend", Desired: 2, Ready: 2, Updated: 2, Available: 2, Age: "5d", Status: "Ready", Strategy: "RollingUpdate", UsageCPUMillis: webCPU, UsageMemBytes: 248 * 1024 * 1024, HasUsageCPU: true, HasUsageMem: true},
+				{Namespace: "payments", Name: "crash-worker", Desired: 1, Ready: 0, Updated: 1, Unavailable: 1, Age: "38m", Status: "Degraded", Strategy: "RollingUpdate", UsageCPUMillis: 18, UsageMemBytes: 64 * 1024 * 1024, HasUsageCPU: true, HasUsageMem: true},
+			},
+			StatefulSets: []snapshot.StatefulSetData{
+				{Namespace: "ai", Name: "vllm-inference", Desired: 1, Ready: 1, Current: 1, Updated: 1, Age: "4d", Status: "Ready", ServiceName: "vllm-headless", UsageCPUMillis: gpuCPU, UsageMemBytes: cacheMem, HasUsageCPU: true, HasUsageMem: true},
+				{Namespace: "data", Name: "redis-primary", Desired: 3, Ready: 3, Current: 3, Updated: 3, Age: "14d", Status: "Ready", ServiceName: "redis", UsageCPUMillis: 240, UsageMemBytes: 640 * 1024 * 1024, HasUsageCPU: true, HasUsageMem: true},
+			},
+			DaemonSets: []snapshot.DaemonSetData{
+				{Namespace: "kube-system", Name: "kube-proxy", Desired: 5, Current: 5, Ready: 5, UpToDate: 5, Available: 5, Age: "14d", Status: "Ready", UsageCPUMillis: 110, UsageMemBytes: 180 * 1024 * 1024, HasUsageCPU: true, HasUsageMem: true},
+				{Namespace: "monitoring", Name: "node-exporter", Desired: 5, Current: 5, Ready: 5, UpToDate: 5, Available: 5, Age: "14d", Status: "Ready", UsageCPUMillis: 85, UsageMemBytes: 140 * 1024 * 1024, HasUsageCPU: true, HasUsageMem: true},
+			},
+			Jobs: []snapshot.JobData{
+				{Namespace: "batch", Name: "nightly-rollup-2891", CompletionsDesired: 1, HasCompletions: true, Succeeded: 1, Age: "3h", Status: "Complete", Owner: "CronJob/nightly-rollup"},
+				{Namespace: "batch", Name: "index-rebuild-94", CompletionsDesired: 1, HasCompletions: true, Active: 1, Age: "12m", Status: "Running"},
+			},
+		},
+		Governance: &snapshot.GovernanceData{
+			Available: true,
+			HPAs: []snapshot.HPAData{
+				{Namespace: "prod", Name: "api-server-hpa", TargetKind: "Deployment", TargetName: "api-server", MinReplicas: 2, MaxReplicas: 10, CurrentReplicas: 3, DesiredReplicas: 3},
+			},
+			PDBs: []snapshot.PDBData{
+				{Namespace: "prod", Name: "api-server-pdb", CurrentHealthy: 3, DesiredHealthy: 2, ExpectedPods: 3, DisruptionsAllowed: 1},
+			},
+		},
 	}
 }
 

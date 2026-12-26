@@ -27,9 +27,18 @@ type RootConfig struct {
 	Prefill        time.Duration
 	Animations     bool
 	DemoMode       bool
+	ShowAllColumns bool
+	NodeColumns    []string
+	PodColumns     []string
+	NodeSortCol    string
+	NodeSortAsc    bool
+	PodSortCol     string
+	PodSortAsc     bool
 	History        *history.Store
 	InitialSnap    *snapshot.Snapshot
 	YAML           YAMLResolver
+	LogStarter     LogStreamStarter
+	LogSend        func(tea.Msg)
 	OnReconnect    func()
 }
 
@@ -70,6 +79,8 @@ type RootModel struct {
 
 	inspector   *InspectorModal
 	yamlLookup  YAMLResolver
+	logStarter  LogStreamStarter
+	logSend     func(tea.Msg)
 	onReconnect func()
 
 	toastID    int
@@ -97,11 +108,18 @@ func NewRootModel(cfg RootConfig) *RootModel {
 		cfg.ColorMode = itheme.ColorModeAuto
 	}
 
+	persistCols := !cfg.DemoMode
+	nodesPage := NewNodesPage(cfg.ShowAllColumns, cfg.NodeColumns, cfg.NodeSortCol, cfg.NodeSortAsc, persistCols)
+	podsPage := NewPodsPage(cfg.ShowAllColumns, cfg.PodColumns, cfg.PodSortCol, cfg.PodSortAsc, persistCols)
+	podsPage.SetNamespace(cfg.Namespace)
+	workloadsPage := NewWorkloadsPage()
+	workloadsPage.SetNamespace(cfg.Namespace)
+
 	pages := []PageModel{
 		NewOverviewPage(),
-		newPlaceholderPage("nodes", "Nodes", "Nod", "2", "Dedicated Nodes workspace (25% Summary / 75% List) with inline bars and Node Inspector."),
-		newPlaceholderPage("pods", "Pods", "Pod", "3", "Dedicated Pods workspace (25% Summary / 75% List) with Pod/Log/YAML Inspector."),
-		newPlaceholderPage("workloads", "Workloads", "Wrk", "4", "Full-screen 2x2 Workloads grid (Deployments, StatefulSets, DaemonSets, Jobs)."),
+		nodesPage,
+		podsPage,
+		workloadsPage,
 		newPlaceholderPage("storage", "Storage", "Str", "5", "Storage workspace (PersistentVolumeClaims with fill/inode bars & PersistentVolumes)."),
 		newPlaceholderPage("network", "Network", "Net", "6", "Network workspace (Services, EndpointSlices, Ingresses, RX/TX & drops/errors)."),
 		newPlaceholderPage("events", "Events", "Evt", "7", "Live Events stream ([w] warnings-only, [f] freeze/pause, [g] cross-tab jump)."),
@@ -128,6 +146,8 @@ func NewRootModel(cfg RootConfig) *RootModel {
 		apiState:       health.APIHealthy,
 		history:        cfg.History,
 		yamlLookup:     cfg.YAML,
+		logStarter:     cfg.LogStarter,
+		logSend:        cfg.LogSend,
 		onReconnect:    cfg.OnReconnect,
 		mouseEnabled:   true,
 	}
@@ -227,8 +247,20 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 
+	case ToastMsg:
+		return m, m.showToast(msg.Opts, msg.TTL)
+
+	case LogBatchMsg:
+		if m.inspector != nil {
+			m.inspector.ApplyLogBatch(msg)
+		}
+		return m, nil
+
 	case OpenInspectorMsg:
-		m.inspector = NewInspectorModal(msg.Target, m.yamlLookup)
+		if m.inspector != nil {
+			m.inspector.Close()
+		}
+		m.inspector = NewInspectorModal(msg.Target, m.yamlLookup, m.logStarter, m.logSend, m.demoMode)
 		return m, nil
 
 	case SnapshotMsg:
@@ -307,6 +339,9 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	k := msg.String()
 
 	if k == "ctrl+c" {
+		if m.inspector != nil {
+			m.inspector.Close()
+		}
 		return m, tea.Quit
 	}
 
@@ -326,10 +361,18 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	}
 
 	if m.inspector != nil {
-		closed, cmd := m.inspector.HandleKey(k, m.snap)
+		closed, cmd := m.inspector.HandleKey(msg, m.snap, m.height)
 		if closed {
+			m.inspector.Close()
 			m.inspector = nil
 		}
+		return m, cmd
+	}
+
+	// When the active page has an inline filter or modal picker open, route all
+	// keystrokes directly to the page so typing never triggers global shortcuts.
+	if page := m.activePage(); page != nil && page.IsEditing() {
+		_, cmd := page.HandleKey(msg)
 		return m, cmd
 	}
 
@@ -366,6 +409,9 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "esc":
+		if page := m.activePage(); page != nil && page.HandleEscape() {
+			return m, nil
+		}
 		if m.toastShown && !m.toast.Persistent {
 			m.toastShown = false
 			return m, nil
@@ -400,6 +446,7 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 	if m.inspector != nil {
 		closed, cmd := m.inspector.HandleMouseClick(msg.X, msg.Y, w, h, m.snap)
 		if closed {
+			m.inspector.Close()
 			m.inspector = nil
 		}
 		return m, cmd
@@ -432,7 +479,7 @@ func (m *RootModel) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd)
 	h := max(m.height, 18)
 
 	if m.inspector != nil {
-		m.inspector.HandleMouseWheel(up)
+		m.inspector.HandleMouseWheel(up, h)
 		return m, nil
 	}
 
@@ -572,6 +619,12 @@ func (m *RootModel) View() tea.View {
 	if m.inspector != nil && m.snap != nil {
 		modal := m.inspector.View(m.theme, w, h, m.snap)
 		content = bt.CompositeModal(m.theme, content, modal, w, h)
+	} else if !m.inSplash() {
+		if page := m.activePage(); page != nil {
+			if ov := page.RenderOverlay(m.theme, w, h); ov != "" {
+				content = bt.CompositeModal(m.theme, content, ov, w, h)
+			}
+		}
 	}
 	if m.toastShown {
 		content = bt.CompositeToast(m.theme, content, m.toast, w, h)

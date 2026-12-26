@@ -19,15 +19,22 @@ import (
 
 // Options configures the Bubble Tea v2 interactive TUI runner.
 type Options struct {
-	Theme         string
-	ColorMode     string
-	InitialPage   string
-	Namespace     string
-	Prefill       time.Duration
-	Animations    bool
-	DemoMode      bool
-	PollInterval  time.Duration
-	WarmupTimeout time.Duration
+	Theme          string
+	ColorMode      string
+	InitialPage    string
+	Namespace      string
+	Prefill        time.Duration
+	Animations     bool
+	DemoMode       bool
+	PollInterval   time.Duration
+	WarmupTimeout  time.Duration
+	ShowAllColumns bool
+	NodeColumns    []string
+	PodColumns     []string
+	NodeSortCol    string
+	NodeSortAsc    bool
+	PodSortCol     string
+	PodSortAsc     bool
 }
 
 // App implements application.Runner for the Bubble Tea v2 interactive TUI.
@@ -84,6 +91,7 @@ func (a *App) Run(ctx context.Context) error {
 		initialSnap    *snapshot.Snapshot
 		live           *apprt.LiveRuntime
 		yamlFn         YAMLResolver
+		logStarter     LogStreamStarter
 		reconnectFn    func()
 		clusterContext string
 		clusterUser    string
@@ -126,6 +134,18 @@ func (a *App) Run(ctx context.Context) error {
 		reconnectFn = live.TryReconnect
 		yamlFn = a.resolveObjectYAML
 		if a.k8sC != nil {
+			ctrl := a.k8sC.Controller()
+			logStarter = func(streamCtx context.Context, streamID int, namespace, podName, container string, send func(tea.Msg)) *k8s.LogStreamer {
+				mergedCtx, cancel := context.WithCancel(streamCtx)
+				go func() {
+					select {
+					case <-runCtx.Done():
+						cancel()
+					case <-mergedCtx.Done():
+					}
+				}()
+				return StartBatchedLogStream(mergedCtx, ctrl.GetPodLogs, streamID, namespace, podName, container, send)
+			}
 			clusterContext = a.k8sC.ClusterName()
 			clusterUser = a.k8sC.Username()
 		}
@@ -145,9 +165,18 @@ func (a *App) Run(ctx context.Context) error {
 		Prefill:        a.opts.Prefill,
 		Animations:     a.opts.Animations,
 		DemoMode:       a.opts.DemoMode,
+		ShowAllColumns: a.opts.ShowAllColumns,
+		NodeColumns:    a.opts.NodeColumns,
+		PodColumns:     a.opts.PodColumns,
+		NodeSortCol:    a.opts.NodeSortCol,
+		NodeSortAsc:    a.opts.NodeSortAsc,
+		PodSortCol:     a.opts.PodSortCol,
+		PodSortAsc:     a.opts.PodSortAsc,
 		History:        hist,
 		InitialSnap:    initialSnap,
 		YAML:           yamlFn,
+		LogStarter:     logStarter,
+		LogSend:        a.send,
 		OnReconnect:    reconnectFn,
 	})
 
@@ -242,6 +271,30 @@ func (a *App) resolveObjectYAML(kind, namespace, name string) (string, error) {
 			return "", err
 		}
 		return k8s.FormatObjectYAML(pod)
+	case "Deployment":
+		dep, err := ctrl.GetDeployment(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(dep)
+	case "StatefulSet":
+		sts, err := ctrl.GetStatefulSet(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(sts)
+	case "DaemonSet":
+		ds, err := ctrl.GetDaemonSet(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(ds)
+	case "Job":
+		job, err := ctrl.GetJob(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(job)
 	default:
 		return "", fmt.Errorf("YAML lookup not wired for %s", kind)
 	}

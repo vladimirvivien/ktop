@@ -82,15 +82,22 @@ func TestRootModel_HotspotToInspectorAndNodePodSwap(t *testing.T) {
 		t.Fatalf("expected Pod target, got %v", m.inspector.target.Kind)
 	}
 
-	// Switch to Events tab (3) and verify real Snapshot event renders.
+	// Switch to Logs tab (3) and verify demo log stream populates.
 	m.Update(tea.KeyPressMsg{Text: "3"})
 	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "service initialized") {
+		t.Fatalf("expected demo logs in Pod Inspector Logs tab")
+	}
+
+	// Switch to Events tab (4) and verify real Snapshot event renders.
+	m.Update(tea.KeyPressMsg{Text: "4"})
+	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "BackOff") {
 		t.Fatalf("expected real BackOff event in Pod Inspector Events tab")
 	}
 
-	// Switch to YAML tab (4) and verify YAML renders.
-	m.Update(tea.KeyPressMsg{Text: "4"})
+	// Switch to YAML tab (5) and verify YAML renders.
+	m.Update(tea.KeyPressMsg{Text: "5"})
 	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "kind: Pod") {
 		t.Fatalf("expected Pod YAML in Inspector YAML tab")
@@ -250,5 +257,145 @@ func TestOverviewPage_TriageOrderAndLeadingEdgeSpring(t *testing.T) {
 	}
 	if m.anyAnimationsActive() {
 		t.Fatal("expected all OverviewPage harmonica springs to settle within 120 frames")
+	}
+}
+
+func TestNodesAndPodsPages_FilterColumnPickerExpandAndInspect(t *testing.T) {
+	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	// Switch to [2] Nodes.
+	m.Update(tea.KeyPressMsg{Text: "2"})
+	if m.activeIdx != 1 {
+		t.Fatalf("expected activeIdx=1 for Nodes, got %d", m.activeIdx)
+	}
+	view := ansi.Strip(m.View().Content)
+	if !strings.Contains(view, "Nodes Summary") || !strings.Contains(view, "worker-us-1a") {
+		t.Fatalf("expected Nodes summary and worker-us-1a in Nodes view")
+	}
+
+	// Open '/' filter and type "q" — must NOT quit or switch tabs because page.IsEditing() == true.
+	m.Update(tea.KeyPressMsg{Text: "/"})
+	_, cmd := m.Update(tea.KeyPressMsg{Text: "q"})
+	if cmd != nil {
+		t.Fatalf("expected typing 'q' inside '/' filter not to emit tea.Quit")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyBackspace})
+	for _, ch := range "1b" {
+		m.Update(tea.KeyPressMsg{Text: string(ch)})
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	filtered := ansi.Strip(m.View().Content)
+	if !strings.Contains(filtered, "worker-us-1b") || strings.Contains(filtered, "worker-us-1a") {
+		t.Fatalf("expected '/' filter '1b' to isolate worker-us-1b")
+	}
+
+	// ESC clears active filter.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !strings.Contains(ansi.Strip(m.View().Content), "worker-us-1a") {
+		t.Fatal("expected ESC to clear active Nodes filter")
+	}
+
+	// '=' opens column picker overlay; ESC closes it.
+	m.Update(tea.KeyPressMsg{Text: "="})
+	if !strings.Contains(ansi.Strip(m.View().Content), "Columns") {
+		t.Fatal("expected '=' to render Columns picker overlay")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// 'x' expands Nodes table full-screen (hides Nodes Summary); ESC collapses.
+	m.Update(tea.KeyPressMsg{Text: "x"})
+	if strings.Contains(ansi.Strip(m.View().Content), "Nodes Summary") {
+		t.Fatal("expected 'x' to collapse Nodes Summary in expanded mode")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !strings.Contains(ansi.Strip(m.View().Content), "Nodes Summary") {
+		t.Fatal("expected ESC to restore Nodes Summary")
+	}
+
+	// Switch to [3] Pods, verify live Pods table, open Pod Inspector, and verify LogBatchMsg ingestion.
+	m.Update(tea.KeyPressMsg{Text: "3"})
+	if m.activeIdx != 2 {
+		t.Fatalf("expected activeIdx=2 for Pods, got %d", m.activeIdx)
+	}
+	podsView := ansi.Strip(m.View().Content)
+	if !strings.Contains(podsView, "Pods Summary") || !strings.Contains(podsView, "api-server") {
+		t.Fatalf("expected Pods summary and api-server in Pods view")
+	}
+
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on Pods table to emit OpenInspectorMsg")
+	}
+	m.Update(cmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorPod {
+		t.Fatal("expected Pod InspectorModal to open from Pods table")
+	}
+	// Switch to [3 Logs] and inject a live LogBatchMsg matching streamID.
+	m.Update(tea.KeyPressMsg{Text: "3"})
+	m.Update(LogBatchMsg{
+		StreamID: m.inspector.logStreamID,
+		Lines:    []string{"2026-12-26T22:55:00Z ERROR live-batched-log-line"},
+	})
+	if !strings.Contains(ansi.Strip(m.View().Content), "live-batched-log-line") {
+		t.Fatal("expected LogBatchMsg lines to render in Pod Inspector Logs tab")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+}
+
+func TestWorkloadsPage_GridFocusExpandAndInspectorSwap(t *testing.T) {
+	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 42})
+
+	// Switch to [4] Workloads.
+	m.Update(tea.KeyPressMsg{Text: "4"})
+	if m.activeIdx != 3 {
+		t.Fatalf("expected activeIdx=3 for Workloads, got %d", m.activeIdx)
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Deployments", "StatefulSets", "DaemonSets", "Jobs", "api-server", "vllm-inference", "node-exporter", "nightly-rollup"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected %q in Workloads 2x2 grid", want)
+		}
+	}
+
+	// Open Workload Inspector on selected Deployment, drill into [2 Pods] -> inline Pod -> ESC back to Workload.
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on Deployment to open Workload Inspector")
+	}
+	m.Update(cmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorWorkload || m.inspector.target.WorkloadKind != "Deployment" {
+		t.Fatalf("expected Deployment Inspector, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Text: "2"}) // Owned Pods tab
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.inspector.target.Kind != InspectorPod || m.inspector.parent == nil || m.inspector.parent.Kind != InspectorWorkload {
+		t.Fatalf("expected inline Workload -> Pod swap, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inspector == nil || m.inspector.target.Kind != InspectorWorkload || m.inspector.parent != nil {
+		t.Fatalf("expected ESC to return to parent Workload Inspector, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inspector != nil {
+		t.Fatal("expected second ESC to close modal")
+	}
+
+	// Responsive geometry across tabs 1..4 at 80x24, 120x35, 180x50.
+	for _, tabKey := range []string{"1", "2", "3", "4"} {
+		m.Update(tea.KeyPressMsg{Text: tabKey})
+		for _, sz := range [][2]int{{80, 24}, {120, 35}, {180, 50}} {
+			m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+			lines := strings.Split(m.View().Content, "\n")
+			if len(lines) != sz[1] {
+				t.Fatalf("tab=%s size=%dx%d: got %d lines, want %d", tabKey, sz[0], sz[1], len(lines), sz[1])
+			}
+			for i, line := range lines {
+				if w := lipgloss.Width(line); w != sz[0] {
+					t.Fatalf("tab=%s size=%dx%d line %d width = %d, want %d", tabKey, sz[0], sz[1], i, w, sz[0])
+				}
+			}
+		}
 	}
 }

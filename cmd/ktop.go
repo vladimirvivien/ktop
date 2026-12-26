@@ -417,14 +417,22 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 	}
 
 	if !o.noui && o.uiEngine == "v2" && o.demoMode {
+		tblOpts := resolveTableOptions(c, o, appConfig, false)
 		runner, err := btui.NewRunner(ctx, nil, nil, btui.Options{
-			Theme:       o.theme,
-			ColorMode:   o.colorMode,
-			InitialPage: o.page,
-			Namespace:   "all",
-			Prefill:     o.prefill,
-			Animations:  animationsEnabled,
-			DemoMode:    true,
+			Theme:          o.theme,
+			ColorMode:      o.colorMode,
+			InitialPage:    o.page,
+			Namespace:      "all",
+			Prefill:        o.prefill,
+			Animations:     animationsEnabled,
+			DemoMode:       true,
+			ShowAllColumns: o.showAllColumns,
+			NodeColumns:    tblOpts.nodeColumns,
+			PodColumns:     tblOpts.podColumns,
+			NodeSortCol:    tblOpts.nodeSortCol,
+			NodeSortAsc:    tblOpts.nodeSortAsc,
+			PodSortCol:     tblOpts.podSortCol,
+			PodSortAsc:     tblOpts.podSortAsc,
 		})
 		if err != nil {
 			return WrapExitError(ExitGeneralError, err)
@@ -535,6 +543,7 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			return WrapExitError(ExitK8sConnectError, err)
 		}
 	} else if o.uiEngine == "v2" {
+		tblOpts := resolveTableOptions(c, o, appConfig, true)
 		nsLabel := o.namespace
 		if nsLabel == "" && o.kubeFlags.Namespace != nil && *o.kubeFlags.Namespace != "" {
 			nsLabel = *o.kubeFlags.Namespace
@@ -543,13 +552,20 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			nsLabel = "all"
 		}
 		runner, err = btui.NewRunner(runCtx, k8sC, metricsSource, btui.Options{
-			Theme:         o.theme,
-			ColorMode:     o.colorMode,
-			InitialPage:   o.page,
-			Namespace:     nsLabel,
-			Prefill:       o.prefill,
-			Animations:    animationsEnabled,
-			WarmupTimeout: warmupTimeout,
+			Theme:          o.theme,
+			ColorMode:      o.colorMode,
+			InitialPage:    o.page,
+			Namespace:      nsLabel,
+			Prefill:        o.prefill,
+			Animations:     animationsEnabled,
+			WarmupTimeout:  warmupTimeout,
+			ShowAllColumns: o.showAllColumns,
+			NodeColumns:    tblOpts.nodeColumns,
+			PodColumns:     tblOpts.podColumns,
+			NodeSortCol:    tblOpts.nodeSortCol,
+			NodeSortAsc:    tblOpts.nodeSortAsc,
+			PodSortCol:     tblOpts.podSortCol,
+			PodSortAsc:     tblOpts.podSortAsc,
 		})
 		if err != nil {
 			if isTimeoutError(err) {
@@ -561,61 +577,19 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			return WrapExitError(ExitGeneralError, err)
 		}
 	} else {
-		// Process column options for TUI mode
-		var nodeColumns []string
-		var podColumns []string
-
-		if o.showAllColumns {
-			nodeColumns = slices.Clone(config.AllNodeColumns)
-			podColumns = slices.Clone(config.AllPodColumns)
-		} else {
-			if o.nodeColumns != "" {
-				nodeColumns = config.NormalizeColumns(strings.Split(o.nodeColumns, ","))
-			} else if appConfig != nil && len(appConfig.UI.Overview.NodeCols) > 0 {
-				nodeColumns = config.NormalizeColumns(appConfig.UI.Overview.NodeCols)
-			} else {
-				nodeColumns = slices.Clone(config.DefaultNodeColumns)
-			}
-
-			if o.podColumns != "" {
-				podColumns = config.NormalizeColumns(strings.Split(o.podColumns, ","))
-			} else if appConfig != nil && len(appConfig.UI.Overview.PodCols) > 0 {
-				podColumns = config.NormalizeColumns(appConfig.UI.Overview.PodCols)
-			} else {
-				podColumns = slices.Clone(config.DefaultPodColumns)
-			}
-		}
-
-		// Persist CLI flag overrides to ~/.ktop/config.yaml
-		if c.Flags().Changed("node-columns") || c.Flags().Changed("pod-columns") {
-			if err := config.SaveOverviewColumns(nodeColumns, podColumns); err != nil {
-				slog.Warn("failed to persist column configuration from flags", "error", err)
-			}
-		}
-
-		nodeSortCol, nodeSortAsc := parseSortFlag(o.sortNodes)
-		if nodeSortCol == "MEMORY" {
-			nodeSortCol = "MEM"
-		}
-		podSortCol, podSortAsc := parseSortFlag(o.sortPods)
-		if podSortCol == "NAME" {
-			podSortCol = "POD"
-		}
-		if podSortCol == "MEM" {
-			podSortCol = "MEMORY"
-		}
+		tblOpts := resolveTableOptions(c, o, appConfig, true)
 
 		runner, err = tui.NewRunner(runCtx, k8sC, metricsSource, tui.Options{
 			Theme:          o.theme,
 			ColorMode:      o.colorMode,
 			InitialPage:    o.page,
 			ShowAllColumns: o.showAllColumns,
-			NodeColumns:    nodeColumns,
-			PodColumns:     podColumns,
-			NodeSortCol:    nodeSortCol,
-			NodeSortAsc:    nodeSortAsc,
-			PodSortCol:     podSortCol,
-			PodSortAsc:     podSortAsc,
+			NodeColumns:    tblOpts.nodeColumns,
+			PodColumns:     tblOpts.podColumns,
+			NodeSortCol:    tblOpts.nodeSortCol,
+			NodeSortAsc:    tblOpts.nodeSortAsc,
+			PodSortCol:     tblOpts.podSortCol,
+			PodSortAsc:     tblOpts.podSortAsc,
 		})
 		if err != nil {
 			if isTimeoutError(err) {
@@ -699,6 +673,59 @@ func parseWarmupTimeout(flags *genericclioptions.ConfigFlags) (time.Duration, er
 		return 0, fmt.Errorf("invalid request-timeout %q: must be > 0", raw)
 	}
 	return d, nil
+}
+
+type resolvedTableOptions struct {
+	nodeColumns []string
+	podColumns  []string
+	nodeSortCol string
+	nodeSortAsc bool
+	podSortCol  string
+	podSortAsc  bool
+}
+
+func resolveTableOptions(c *cobra.Command, o *ktopCmdOptions, appConfig *config.AppConfig, persistFlags bool) resolvedTableOptions {
+	var res resolvedTableOptions
+
+	if o.showAllColumns {
+		res.nodeColumns = slices.Clone(config.AllNodeColumns)
+		res.podColumns = slices.Clone(config.AllPodColumns)
+	} else {
+		if o.nodeColumns != "" {
+			res.nodeColumns = config.NormalizeColumns(strings.Split(o.nodeColumns, ","))
+		} else if appConfig != nil && len(appConfig.UI.Overview.NodeCols) > 0 {
+			res.nodeColumns = config.NormalizeColumns(appConfig.UI.Overview.NodeCols)
+		} else {
+			res.nodeColumns = slices.Clone(config.DefaultNodeColumns)
+		}
+
+		if o.podColumns != "" {
+			res.podColumns = config.NormalizeColumns(strings.Split(o.podColumns, ","))
+		} else if appConfig != nil && len(appConfig.UI.Overview.PodCols) > 0 {
+			res.podColumns = config.NormalizeColumns(appConfig.UI.Overview.PodCols)
+		} else {
+			res.podColumns = slices.Clone(config.DefaultPodColumns)
+		}
+	}
+
+	if persistFlags && (c.Flags().Changed("node-columns") || c.Flags().Changed("pod-columns")) {
+		if err := config.SaveOverviewColumns(res.nodeColumns, res.podColumns); err != nil {
+			slog.Warn("failed to persist column configuration from flags", "error", err)
+		}
+	}
+
+	res.nodeSortCol, res.nodeSortAsc = parseSortFlag(o.sortNodes)
+	if res.nodeSortCol == "MEMORY" {
+		res.nodeSortCol = "MEM"
+	}
+	res.podSortCol, res.podSortAsc = parseSortFlag(o.sortPods)
+	if res.podSortCol == "NAME" {
+		res.podSortCol = "POD"
+	}
+	if res.podSortCol == "MEM" {
+		res.podSortCol = "MEMORY"
+	}
+	return res
 }
 
 func parseSortFlag(val string) (string, bool) {
