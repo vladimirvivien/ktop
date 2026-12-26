@@ -108,6 +108,20 @@ func (s *Store) Len() int {
 	return len(s.points)
 }
 
+// Span returns the elapsed duration covered by the buffered samples.
+func (s *Store) Span() time.Duration {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if len(s.points) < 2 {
+		return 0
+	}
+	d := s.points[len(s.points)-1].Timestamp.Sub(s.points[0].Timestamp)
+	if d < 0 {
+		return 0
+	}
+	return d
+}
+
 // WindowSlice returns a copy of samples within the trailing duration window.
 func (s *Store) WindowSlice(window time.Duration) []SamplePoint {
 	s.mu.RLock()

@@ -68,8 +68,9 @@ type RootModel struct {
 	toast      bt.ToastOpts
 	toastShown bool
 
-	mouseEnabled bool
-	animating    bool
+	mouseEnabled  bool
+	animating     bool
+	spinnerActive bool
 }
 
 // NewRootModel constructs a RootModel with the 8 canonical tabs registered.
@@ -132,6 +133,10 @@ func NewRootModel(cfg RootConfig) *RootModel {
 
 // Init requests terminal background polarity for automatic dark/light theme resolution.
 func (m *RootModel) Init() tea.Cmd {
+	if m.needsSpinner() {
+		m.spinnerActive = true
+		return tea.Batch(tea.RequestBackgroundColor, scheduleSpinnerTick())
+	}
 	return tea.RequestBackgroundColor
 }
 
@@ -217,12 +222,28 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.lastErr = nil
 			shouldAnimate := m.animations && !m.theme.Monochrome
 			m.applySnapshot(msg.Snapshot, shouldAnimate)
+			var cmds []tea.Cmd
 			if shouldAnimate && m.anyAnimationsActive() && !m.animating {
 				m.animating = true
-				return m, scheduleAnimTick()
+				cmds = append(cmds, scheduleAnimTick())
+			}
+			if m.needsSpinner() && !m.spinnerActive {
+				m.spinnerActive = true
+				cmds = append(cmds, scheduleSpinnerTick())
+			}
+			if len(cmds) > 0 {
+				return m, tea.Batch(cmds...)
 			}
 		}
 		return m, nil
+
+	case spinnerTickMsg:
+		if !m.needsSpinner() {
+			m.spinnerActive = false
+			return m, nil
+		}
+		m.stepSpinner()
+		return m, scheduleSpinnerTick()
 
 	case animTickMsg:
 		if !m.animations || m.theme.Monochrome {
@@ -480,6 +501,32 @@ func scheduleAnimTick() tea.Cmd {
 	})
 }
 
+func scheduleSpinnerTick() tea.Cmd {
+	return tea.Tick(125*time.Millisecond, func(t time.Time) tea.Msg {
+		return spinnerTickMsg(t)
+	})
+}
+
+func (m *RootModel) needsSpinner() bool {
+	if !m.animations || m.theme.Monochrome {
+		return false
+	}
+	for _, p := range m.pages {
+		if ov, ok := p.(*OverviewPage); ok && ov.IsBuffering(m.history) {
+			return true
+		}
+	}
+	return false
+}
+
+func (m *RootModel) stepSpinner() {
+	for _, p := range m.pages {
+		if ov, ok := p.(*OverviewPage); ok {
+			ov.StepSpinner()
+		}
+	}
+}
+
 // View renders the Bubble Tea v2 screen.
 func (m *RootModel) View() tea.View {
 	w := m.width
@@ -600,11 +647,7 @@ func (m *RootModel) renderRightNote() string {
 	if !m.animations || m.theme.Monochrome {
 		anim = "off"
 	}
-	mouse := "on"
-	if !m.mouseEnabled {
-		mouse = "off"
-	}
-	return fmt.Sprintf("theme:%s · anim:%s · mouse:%s", m.theme.Name, anim, mouse)
+	return fmt.Sprintf("%s · anim:%s", m.theme.Name, anim)
 }
 
 func (m *RootModel) keyHints() []bt.KeyHint {
@@ -616,7 +659,7 @@ func (m *RootModel) keyHints() []bt.KeyHint {
 		hints = append(hints, page.KeyHints()...)
 	}
 	hints = append(hints,
-		bt.KeyHint{Key: "1-8/<>", Label: "page"},
+		bt.KeyHint{Key: "1-8", Label: "tab"},
 		bt.KeyHint{Key: "T", Label: "theme"},
 		bt.KeyHint{Key: "q", Label: "quit"},
 	)

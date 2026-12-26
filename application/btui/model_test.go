@@ -185,19 +185,37 @@ func TestOverviewPage_TriageOrderAndLeadingEdgeSpring(t *testing.T) {
 
 	view := ansi.Strip(m.View().Content)
 	idxHeader := strings.Index(view, "Context:")
-	idxHealth := strings.Index(view, "Cluster Health & Fleet")
+	idxHealth := strings.Index(view, "Cluster Summary")
 	idxPSI := strings.Index(view, "Kernel Pressure")
 	idxHotspots := strings.Index(view, "Hotspots")
 	idxCPU := strings.Index(view, "CPU ")
 	idxNet := strings.Index(view, "Network I/O")
 
 	if idxHeader < 0 || idxHealth < 0 || idxPSI < 0 || idxHotspots < 0 || idxCPU < 0 || idxNet < 0 {
-		t.Fatalf("missing expected Overview sections: header=%d health=%d psi=%d hotspots=%d cpu=%d net=%d",
+		t.Fatalf("missing expected Overview sections: header=%d summary=%d psi=%d hotspots=%d cpu=%d net=%d",
 			idxHeader, idxHealth, idxPSI, idxHotspots, idxCPU, idxNet)
 	}
 	if !(idxHeader < idxHealth && idxHealth < idxPSI && idxPSI < idxNet && idxHotspots < idxNet) {
-		t.Fatalf("expected triage-first order (Header < Health & Fleet < PSI/Hotspots < Graphs): header=%d health=%d psi=%d hotspots=%d net=%d",
+		t.Fatalf("expected triage-first order (Header < Cluster Summary < PSI/Hotspots < Graphs): header=%d summary=%d psi=%d hotspots=%d net=%d",
 			idxHeader, idxHealth, idxPSI, idxHotspots, idxNet)
+	}
+
+	// Verify 'y' toggles auto-scale Y-axis cleanly and spinner activates on fresh sparse history.
+	m.Update(tea.KeyPressMsg{Text: "y"})
+	freshHist := history.NewStore(history.DefaultMaxSamples)
+	freshModel := NewRootModel(RootConfig{
+		ThemePreset: bt.ThemeDark,
+		ColorMode:   itheme.ColorModeTrueColor,
+		Animations:  true,
+		History:     freshHist,
+		InitialSnap: m.snap,
+	})
+	freshModel.Update(tea.WindowSizeMsg{Width: 120, Height: 36})
+	if !freshModel.needsSpinner() {
+		t.Fatal("expected spinner to be active while history buffer has not yet filled the time window")
+	}
+	if !strings.Contains(ansi.Strip(freshModel.View().Content), spinnerFrames[0]) {
+		t.Fatal("expected braille spinner glyph in warming chart X-axis")
 	}
 
 	// Trigger a large CPU jump and verify harmonica leading-edge animation activates and settles.

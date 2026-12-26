@@ -23,15 +23,17 @@ type OverlaySeries struct {
 
 // AreaChartOpts configures a multi-row braille area/overlay chart.
 type AreaChartOpts struct {
-	Width       int
-	Height      int
-	MaxValue    float64 // 0 enables auto-scaling from series data
-	YTopLabel   string
-	YMidLabel   string
-	YBotLabel   string
-	XStartLabel string
-	XEndLabel   string
-	Overlays    []OverlaySeries
+	Width        int
+	Height       int
+	MaxValue     float64 // 0 enables auto-scaling from series data
+	YTopLabel    string
+	YMidLabel    string
+	YBotLabel    string
+	XStartLabel  string
+	XEndLabel    string
+	ShowGrid     bool    // renders a faint mid-height reference rule in empty cells
+	RefLineValue float64 // optional horizontal reference value (e.g. scheduled requests %)
+	Overlays     []OverlaySeries
 }
 
 // RenderAreaChart renders a high-resolution 2x4 sub-cell braille area graph with
@@ -144,6 +146,23 @@ func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
 			}
 		}
 
+		gridStyle := theme.StyleFG(theme.Track)
+		refStyle := theme.StyleFG(theme.Warn)
+		if theme.Monochrome {
+			gridStyle = lipgloss.NewStyle().Faint(true)
+			refStyle = lipgloss.NewStyle().Faint(true)
+		}
+
+		refRow := -1
+		if opts.RefLineValue > 0 && opts.RefLineValue <= maxVal && plotH >= 2 {
+			refSY := subRows - 1 - int(math.Round((opts.RefLineValue/maxVal)*float64(subRows-1)))
+			refRow = clampInt(refSY/4, 0, plotH-1)
+		}
+		midRow := -1
+		if opts.ShowGrid && plotH >= 4 {
+			midRow = plotH / 2
+		}
+
 		for r := 0; r < plotH; r++ {
 			var row strings.Builder
 			if showAxis {
@@ -154,15 +173,17 @@ func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
 				heightRatio = 0.5
 			}
 			rowStyle := theme.StyleFG(theme.ThermalColor(heightRatio))
-			var cells strings.Builder
 			for c := 0; c < plotW; c++ {
-				if grid[r][c] == 0 {
-					cells.WriteByte(' ')
+				if grid[r][c] != 0 {
+					row.WriteString(rowStyle.Render(string(0x2800 | grid[r][c])))
+				} else if r == refRow {
+					row.WriteString(refStyle.Render("┄"))
+				} else if r == midRow && c%2 == 0 {
+					row.WriteString(gridStyle.Render("·"))
 				} else {
-					cells.WriteRune(0x2800 | grid[r][c])
+					row.WriteByte(' ')
 				}
 			}
-			row.WriteString(rowStyle.Render(cells.String()))
 			lines = append(lines, row.String())
 		}
 	}
@@ -177,12 +198,15 @@ func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
 // MirrorChartOpts configures a btop-style mirrored dual-series braille chart
 // where topSeries grows upward and bottomSeries grows downward from a shared center axis.
 type MirrorChartOpts struct {
-	Width       int
-	Height      int
-	TopColor    color.Color
-	BottomColor color.Color
-	TopLabel    string
-	BottomLabel string
+	Width          int
+	Height         int
+	TopColor       color.Color
+	BottomColor    color.Color
+	TopLabel       string
+	BottomLabel    string
+	ShowCenterline bool
+	ScaleLabel     string // optional compact peak scale label on centerline (e.g. "28K/s")
+	SpinnerPrefix  string // optional spinner shown at left of centerline while warming
 }
 
 // RenderMirrorChart renders two complementary rates (e.g., Network RX/TX or Disk Read/Write)
@@ -191,8 +215,13 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 	w := max(opts.Width, 10)
 	h := max(opts.Height, 2)
 
-	topH := h / 2
-	botH := h - topH
+	hasCenter := opts.ShowCenterline && h >= 3
+	plotRows := h
+	if hasCenter {
+		plotRows = h - 1
+	}
+	topH := plotRows / 2
+	botH := plotRows - topH
 	if topH == 0 {
 		topH = 1
 		botH = 0
@@ -219,8 +248,10 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 	topStyle := theme.StyleFG(opts.TopColor)
 	botStyle := theme.StyleFG(opts.BottomColor)
 	axisStyle := theme.StyleFG(theme.Subtle)
+	centerStyle := theme.StyleFG(theme.Border)
 	if theme.Monochrome {
 		axisStyle = lipgloss.NewStyle().Faint(true)
+		centerStyle = lipgloss.NewStyle().Faint(true)
 	}
 
 	var lines []string
@@ -264,6 +295,32 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 		}
 		row.WriteString(topStyle.Render(cells.String()))
 		lines = append(lines, row.String())
+	}
+
+	if hasCenter {
+		var center strings.Builder
+		if showLabels {
+			center.WriteString(axisStyle.Render("   ┼"))
+		}
+		leftNote := ""
+		if opts.SpinnerPrefix != "" {
+			leftNote = " " + opts.SpinnerPrefix + " "
+		}
+		rightNote := ""
+		if opts.ScaleLabel != "" && plotW >= len(opts.ScaleLabel)+6 {
+			rightNote = " ±" + opts.ScaleLabel + " "
+		}
+		lw := lipgloss.Width(leftNote)
+		rw := lipgloss.Width(rightNote)
+		mid := max(0, plotW-lw-rw)
+		if lw > 0 {
+			center.WriteString(theme.StyleFG(theme.Accent).Render(leftNote))
+		}
+		center.WriteString(centerStyle.Render(strings.Repeat("─", mid)))
+		if rw > 0 {
+			center.WriteString(axisStyle.Render(rightNote))
+		}
+		lines = append(lines, center.String())
 	}
 
 	// Bottom half: grows downward from the top of botH.

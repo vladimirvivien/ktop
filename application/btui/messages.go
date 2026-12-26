@@ -58,6 +58,8 @@ type toastExpireMsg struct {
 
 type animTickMsg time.Time
 
+type spinnerTickMsg time.Time
+
 // PageModel is the composable contract implemented by each top-level workspace tab.
 type PageModel interface {
 	ID() string

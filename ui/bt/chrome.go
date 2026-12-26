@@ -297,12 +297,23 @@ func resolveTabLabel(tab TabItem, compact bool) string {
 	return fmt.Sprintf(" %s %s ", tab.Key, label)
 }
 
+func shouldUseCompactTabs(width int, tabs []TabItem) bool {
+	total := 1 // leading left margin
+	for i, tab := range tabs {
+		if i > 0 {
+			total++
+		}
+		total += lipgloss.Width(resolveTabLabel(tab, false))
+	}
+	return total > width
+}
+
 // TopBarBounds computes exact horizontal hit-test bounds matching RenderTopBar.
 func TopBarBounds(width int, tabs []TabItem) []TabBound {
 	if width <= 0 || len(tabs) == 0 {
 		return nil
 	}
-	compact := width < 104
+	compact := shouldUseCompactTabs(width, tabs)
 	x := 1 // leading left margin
 	bounds := make([]TabBound, 0, len(tabs))
 	for i, tab := range tabs {
@@ -329,7 +340,7 @@ func RenderTopBar(theme Theme, width int, tabs []TabItem, activeIdx int, rightMe
 		return ""
 	}
 
-	compact := width < 104
+	compact := shouldUseCompactTabs(width, tabs)
 	var leftParts []string
 
 	usedW := 1 // leading margin

@@ -282,7 +282,7 @@ func DarkTokens() TokenPalette {
 		ModalBg:       HexColor(0x0f172a),
 		ModalTitleBg:  HexColor(0x005f5f),
 		ModalTitleFg:  HexColor(0xf8fafc),
-		Track:         HexColor(0x293241),
+		Track:         HexColor(0x475569),
 
 		HeaderBg:        HexColor(0x005f5f),
 		HeaderFg:        HexColor(0xf8fafc),
