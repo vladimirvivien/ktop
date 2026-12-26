@@ -83,7 +83,16 @@ type UIConfig struct {
 	Theme       string           `json:"theme,omitempty" yaml:"theme,omitempty"`
 	ColorMode   string           `json:"color_mode,omitempty" yaml:"color_mode,omitempty"`
 	DefaultPage string           `json:"default_page,omitempty" yaml:"default_page,omitempty"`
+	Animations  *bool            `json:"animations,omitempty" yaml:"animations,omitempty"`
 	Overview    OverviewUIConfig `json:"overview" yaml:"overview"`
+}
+
+// AnimationsEnabled reports whether smooth meter animations are enabled (default true).
+func (u UIConfig) AnimationsEnabled() bool {
+	if u.Animations == nil {
+		return true
+	}
+	return *u.Animations
 }
 
 // OverviewUIConfig holds column selections for overview tables.
@@ -251,7 +260,7 @@ var ValidColorModes = map[string]string{
 	"none":      "none",
 }
 
-// ValidPages lists valid initial top-level TUI page identifiers.
+// ValidPages lists valid initial top-level TUI page identifiers for v1.
 var ValidPages = map[string]string{
 	"overview":  "overview",
 	"workloads": "workloads",
@@ -259,6 +268,24 @@ var ValidPages = map[string]string{
 	"storage":   "storage",
 	"network":   "network",
 	"devices":   "devices",
+}
+
+// ValidPagesV2 lists valid initial top-level TUI page identifiers for the v2 engine.
+var ValidPagesV2 = map[string]string{
+	"overview":  "overview",
+	"nodes":     "nodes",
+	"pods":      "pods",
+	"workloads": "workloads",
+	"storage":   "storage",
+	"network":   "network",
+	"events":    "events",
+	"devices":   "devices",
+}
+
+// ValidUIEngines lists supported interactive TUI engine selectors.
+var ValidUIEngines = map[string]string{
+	"v1": "v1",
+	"v2": "v2",
 }
 
 // ValidKSMModes lists valid kube-state-metrics enrichment mode values.
@@ -291,6 +318,19 @@ func NormalizeColorMode(mode string) (string, error) {
 // NormalizePage validates and canonicalizes a top-level TUI page identifier.
 func NormalizePage(page string) (string, error) {
 	return normalizeOption(page, "overview", "page", ValidPages, "overview, workloads, storage, network, events, devices")
+}
+
+// NormalizeUIEngine validates and canonicalizes the interactive TUI engine selector.
+func NormalizeUIEngine(engine string) (string, error) {
+	return normalizeOption(engine, "v1", "ui engine", ValidUIEngines, "v1, v2")
+}
+
+// NormalizePageForUI validates and canonicalizes a page identifier for the selected UI engine.
+func NormalizePageForUI(page, uiEngine string) (string, error) {
+	if strings.EqualFold(strings.TrimSpace(uiEngine), "v2") {
+		return normalizeOption(page, "overview", "page", ValidPagesV2, "overview, nodes, pods, workloads, storage, network, events, devices")
+	}
+	return NormalizePage(page)
 }
 
 // NormalizeKSMMode validates and canonicalizes the kube-state-metrics enrichment mode.

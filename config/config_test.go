@@ -814,3 +814,36 @@ func TestAppConfig_DefaultPageAndNormalizePage(t *testing.T) {
 		}
 	}
 }
+
+
+func TestUIEngineAndAnimationsConfig(t *testing.T) {
+	var uiCfg UIConfig
+	if !uiCfg.AnimationsEnabled() {
+		t.Fatalf("AnimationsEnabled() default = false, want true")
+	}
+	off := false
+	uiCfg.Animations = &off
+	if uiCfg.AnimationsEnabled() {
+		t.Fatalf("AnimationsEnabled() with false = true, want false")
+	}
+
+	if got, err := NormalizeUIEngine(""); err != nil || got != "v1" {
+		t.Fatalf("NormalizeUIEngine('') = (%q, %v), want (v1, nil)", got, err)
+	}
+	if got, err := NormalizeUIEngine("V2"); err != nil || got != "v2" {
+		t.Fatalf("NormalizeUIEngine('V2') = (%q, %v), want (v2, nil)", got, err)
+	}
+	if _, err := NormalizeUIEngine("v3"); err == nil {
+		t.Fatalf("expected error for invalid ui engine")
+	}
+
+	if _, err := NormalizePageForUI("nodes", "v1"); err == nil {
+		t.Fatalf("expected nodes page to be rejected for v1")
+	}
+	if got, err := NormalizePageForUI("nodes", "v2"); err != nil || got != "nodes" {
+		t.Fatalf("NormalizePageForUI(nodes, v2) = (%q, %v), want (nodes, nil)", got, err)
+	}
+	if got, err := NormalizePageForUI("pods", "v2"); err != nil || got != "pods" {
+		t.Fatalf("NormalizePageForUI(pods, v2) = (%q, %v), want (pods, nil)", got, err)
+	}
+}

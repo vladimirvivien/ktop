@@ -4,6 +4,7 @@ import (
 	"strings"
 
 	"github.com/gdamore/tcell/v2"
+	itheme "github.com/vladimirvivien/ktop/internal/theme"
 )
 
 // DarkPalette returns the default high-contrast palette for dark terminal backgrounds.
@@ -252,10 +253,10 @@ func ByName(name string) (Palette, bool) {
 
 // ValidThemeNames returns the accepted values for theme configuration.
 func ValidThemeNames() []string {
-	return []string{"auto", "dark", "light", "ansi", "monochrome"}
+	return itheme.ValidThemeNames()
 }
 
 // ValidColorModes returns the accepted values for color_mode configuration.
 func ValidColorModes() []string {
-	return []string{"auto", "truecolor", "256", "16", "none"}
+	return itheme.ValidColorModes()
 }

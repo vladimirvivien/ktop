@@ -75,6 +75,7 @@ type ktopCmdOptions struct {
 	// UI appearance configuration
 	theme     string
 	colorMode string
+	uiEngine  string
 
 	// Logging configuration
 	logLevel  string
@@ -130,7 +131,8 @@ func NewKtopCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.sortPods, "sort-pods", "", "Initial sort column for pods table, prefix with + for asc, - for desc (e.g. '-MEMORY', '+POD')")
 	cmd.Flags().StringVar(&o.theme, "theme", "auto", "UI color theme (auto, dark, light, ansi, monochrome)")
 	cmd.Flags().StringVar(&o.colorMode, "color-mode", "auto", "Terminal color depth override (auto, truecolor, 256, 16, none)")
-	cmd.Flags().StringVar(&o.page, "page", "overview", "Initial TUI page to display (overview, workloads, storage, network, events, devices)")
+	cmd.Flags().StringVar(&o.page, "page", "overview", "Initial TUI page to display (overview, workloads, storage, network, events, devices; v2 also supports nodes, pods)")
+	cmd.Flags().StringVar(&o.uiEngine, "ui", "v1", "TUI renderer engine: v1 (default) or v2")
 
 	// Headless / non-interactive flags
 	cmd.Flags().BoolVar(&o.noui, "noui", false, "Disable interactive terminal UI and write structured output to stdout")
@@ -369,12 +371,28 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 	}
 	o.colorMode = normalizedColorMode
 
-	normalizedPage, err := config.NormalizePage(o.page)
+	if !c.Flags().Changed("ui") {
+		if envUI := strings.TrimSpace(os.Getenv("KTOP_UI")); envUI != "" {
+			o.uiEngine = envUI
+		}
+	}
+	normalizedUI, err := config.NormalizeUIEngine(o.uiEngine)
+	if err != nil {
+		slog.Error("invalid ui engine", "value", o.uiEngine, "error", err)
+		return WrapExitError(ExitInvalidFlags, err)
+	}
+	o.uiEngine = normalizedUI
+
+	normalizedPage, err := config.NormalizePageForUI(o.page, o.uiEngine)
 	if err != nil {
 		slog.Error("invalid page", "value", o.page, "error", err)
 		return WrapExitError(ExitInvalidFlags, err)
 	}
 	o.page = normalizedPage
+
+	if !o.noui && o.uiEngine == "v2" {
+		return WrapExitError(ExitInvalidFlags, fmt.Errorf("TUI engine %q is not yet available in this build (use --ui=v1)", o.uiEngine))
+	}
 
 	normalizedKSM, err := config.NormalizeKSMMode(o.ksmMode)
 	if err != nil {

@@ -1,16 +1,19 @@
 package theme
 
-import "github.com/gdamore/tcell/v2"
+import (
+	"github.com/gdamore/tcell/v2"
+	itheme "github.com/vladimirvivien/ktop/internal/theme"
+)
 
 // ColorMode controls color output degradation across terminal capabilities.
-type ColorMode string
+type ColorMode = itheme.ColorMode
 
 const (
-	ColorModeAuto      ColorMode = "auto"
-	ColorModeTrueColor ColorMode = "truecolor"
-	ColorMode256       ColorMode = "256"
-	ColorMode16        ColorMode = "16"
-	ColorModeNone      ColorMode = "none"
+	ColorModeAuto      = itheme.ColorModeAuto
+	ColorModeTrueColor = itheme.ColorModeTrueColor
+	ColorMode256       = itheme.ColorMode256
+	ColorMode16        = itheme.ColorMode16
+	ColorModeNone      = itheme.ColorModeNone
 )
 
 // Palette defines the semantic color contract for ktop UI components.
@@ -104,8 +107,6 @@ var (
 		tcell.ColorAqua,
 		tcell.ColorWhite,
 	}
-
-	xtermCubeLevels = [6]int32{0, 95, 135, 175, 215, 255}
 
 	canonicalColorNames map[tcell.Color]string
 	palette256TagNames  [256]string
@@ -239,53 +240,9 @@ func (p Palette) Resolve(mode ColorMode) Palette {
 }
 
 func nearestXterm256(r, g, b int32) tcell.Color {
-	bestIdx := 16
-	bestDist := int64(1<<62 - 1)
-
-	// 6x6x6 RGB cube (indices 16..231)
-	for ri, cr := range xtermCubeLevels {
-		for gi, cg := range xtermCubeLevels {
-			for bi, cb := range xtermCubeLevels {
-				dist := rgbDistSq(r, g, b, cr, cg, cb)
-				if dist < bestDist {
-					bestDist = dist
-					bestIdx = 16 + ri*36 + gi*6 + bi
-				}
-			}
-		}
-	}
-
-	// 24-step grayscale ramp (indices 232..255)
-	for k := 0; k < 24; k++ {
-		gray := int32(8 + 10*k)
-		dist := rgbDistSq(r, g, b, gray, gray, gray)
-		if dist < bestDist {
-			bestDist = dist
-			bestIdx = 232 + k
-		}
-	}
-
-	return tcell.PaletteColor(bestIdx)
+	return tcell.PaletteColor(itheme.NearestXterm256(r, g, b))
 }
 
 func nearestANSI16(r, g, b int32) tcell.Color {
-	bestColor := tcell.ColorWhite
-	bestDist := int64(1<<62 - 1)
-
-	for _, candidate := range ansi16Colors {
-		cr, cg, cb := candidate.RGB()
-		dist := rgbDistSq(r, g, b, cr, cg, cb)
-		if dist < bestDist {
-			bestDist = dist
-			bestColor = candidate
-		}
-	}
-	return bestColor
-}
-
-func rgbDistSq(r1, g1, b1, r2, g2, b2 int32) int64 {
-	dr := int64(r1 - r2)
-	dg := int64(g1 - g2)
-	db := int64(b1 - b2)
-	return dr*dr + dg*dg + db*db
+	return ansi16Colors[itheme.NearestANSI16(r, g, b)]
 }
