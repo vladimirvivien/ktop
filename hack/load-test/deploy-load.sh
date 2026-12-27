@@ -535,7 +535,7 @@ spec:
           while true; do
             dd if=/dev/zero of=/data/churn.bin bs=1M count=2 2>/dev/null
             sync
-            dd if=/data/churn.bin of=/dev/null bs=1M 2>/dev/null
+            dd if=/data/churn.bin of=/dev/null bs=1M iflag=direct 2>/dev/null || dd if=/data/churn.bin of=/dev/null bs=1M 2>/dev/null
             sleep 2
           done
         resources:
@@ -544,6 +544,19 @@ spec:
             memory: 32Mi
           limits:
             cpu: 100m
+            memory: 64Mi
+        volumeMounts:
+        - name: data
+          mountPath: /data
+      - name: direct-io
+        image: ${STRESS_IMAGE}
+        args: ["--hdd", "1", "--hdd-bytes", "8M", "--hdd-opts", "direct,wr-seq,rd-seq", "--temp-path", "/data"]
+        resources:
+          requests:
+            cpu: 20m
+            memory: 32Mi
+          limits:
+            cpu: 50m
             memory: 64Mi
         volumeMounts:
         - name: data
@@ -591,7 +604,7 @@ spec:
           while true; do
             dd if=/dev/zero of=/archive/append.bin bs=512k count=2 2>/dev/null
             sync
-            dd if=/archive/append.bin of=/dev/null bs=512k 2>/dev/null
+            dd if=/archive/append.bin of=/dev/null bs=512k iflag=direct 2>/dev/null || dd if=/archive/append.bin of=/dev/null bs=512k 2>/dev/null
             sleep 4
           done
         resources:

@@ -860,7 +860,7 @@ func (p *OverviewPage) renderHotspotsPanel(theme bt.Theme, w, h int) string {
 		{Title: "ST", Width: 2, Priority: 0},
 		{Title: "RESOURCE", Width: 16, FlexWeight: 2, Priority: 0},
 		{Title: "NS", Width: 11, Priority: 1},
-		{Title: "LOAD / ISSUE", Width: 15, AlignRight: true, Priority: 0},
+		{Title: "LOAD / ISSUE", Width: 16, AlignRight: true, Priority: 0},
 	}
 
 	rows := make([]bt.TableRow, 0, len(p.hotspots))
@@ -952,10 +952,11 @@ func buildHotspots(snap *snapshot.Snapshot) []hotspotItem {
 			})
 		} else if pod.UsageCPUMillis > 0 || pod.UsageMemoryBytes > 0 {
 			score := float64(pod.UsageCPUMillis) + float64(pod.UsageMemoryBytes)/(1024*1024)*0.8
-			detail := fmt.Sprintf("%dm · %s", pod.UsageCPUMillis, format.Bytes(pod.UsageMemoryBytes))
+			cpuStr := fmt.Sprintf("%dm", pod.UsageCPUMillis)
+			detail := fmt.Sprintf("%5s · %6s", cpuStr, format.Bytes(pod.UsageMemoryBytes))
 			sev := 1
 			if pod.CPUThrottledPct >= 15 {
-				detail = fmt.Sprintf("%dm · %.0f%% thr", pod.UsageCPUMillis, pod.CPUThrottledPct)
+				detail = fmt.Sprintf("%5s · %6s", cpuStr, fmt.Sprintf("%.0f%%thr", pod.CPUThrottledPct))
 				sev = 2
 			}
 			items = append(items, hotspotItem{
@@ -974,7 +975,7 @@ func buildHotspots(snap *snapshot.Snapshot) []hotspotItem {
 		memPct := safeRatio(float64(n.UsageMemoryBytes), float64(n.AllocatableMemoryBytes)) * 100
 		if len(n.Pressures) > 0 || !strings.EqualFold(n.Status, "Ready") || cpuPct >= 70 || memPct >= 75 {
 			sev := 2
-			detail := fmt.Sprintf("C:%.0f%% M:%.0f%%", cpuPct, memPct)
+			detail := fmt.Sprintf("C:%3.0f%% · M:%3.0f%%", cpuPct, memPct)
 			if len(n.Pressures) > 0 {
 				detail = format.Truncate(strings.Join(n.Pressures, ","), 16)
 			}

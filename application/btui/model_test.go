@@ -208,9 +208,28 @@ func TestOverviewPage_TriageOrderAndLeadingEdgeSpring(t *testing.T) {
 			idxHeader, idxHealth, idxPSI, idxHotspots, idxNet)
 	}
 
-	// Verify Hotspots renders as an aligned table with headers.
+	// Verify Hotspots renders as an aligned table with headers and vertically aligned '·' load separators.
 	if !strings.Contains(view, "RESOURCE") || !strings.Contains(view, "LOAD / ISSUE") {
 		t.Fatal("expected Hotspots panel to render DataTable column headers")
+	}
+	var dotCols []int
+	for _, line := range strings.Split(view, "\n") {
+		if strings.Contains(line, "api-server-") || strings.Contains(line, "web-frontend-") {
+			if idx := strings.LastIndex(line, "·"); idx >= 0 {
+				dotCols = append(dotCols, idx)
+			}
+		}
+	}
+	if len(dotCols) >= 2 && dotCols[0] != dotCols[1] {
+		t.Fatalf("expected Hotspots LOAD/ISSUE '·' separators to align vertically, got byte offsets %v", dotCols)
+	}
+
+	// Verify Disk I/O renders non-zero read rate and explicit RD/WR scale labels.
+	if !strings.Contains(view, "Disk I/O") || !strings.Contains(view, "RD ") || !strings.Contains(view, "WR ") {
+		t.Fatal("expected Disk I/O panel with RD/WR scale labels")
+	}
+	if strings.Contains(view, "R 0B/s") {
+		t.Fatal("expected demo Disk I/O read rate to be non-zero")
 	}
 
 	// Verify live Overview has zero background spinner ticks (no chart stutter).
