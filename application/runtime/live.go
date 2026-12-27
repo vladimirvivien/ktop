@@ -211,6 +211,12 @@ func (r *LiveRuntime) Run(ctx context.Context) error {
 
 	r.emitStatus("Syncing Kubernetes informers & warming metrics...", nil)
 
+	// Bind informer watchers to the long-lived runCtx so they keep watching live
+	// cluster changes for the entire session, while still bounding initial readiness
+	// to WarmupTimeout.
+	if lp, ok := r.provider.(interface{ SetLifecycleContext(context.Context) }); ok {
+		lp.SetLifecycleContext(runCtx)
+	}
 	readyCtx, readyCancel := context.WithTimeout(runCtx, r.opts.WarmupTimeout)
 	err := r.provider.WaitReady(readyCtx)
 	readyCancel()
@@ -220,6 +226,10 @@ func (r *LiveRuntime) Run(ctx context.Context) error {
 		}
 		r.emitStatus("", fmt.Errorf("runtime warmup failed: %w", err))
 		return err
+	}
+
+	if r.k8sC != nil {
+		r.k8sC.Controller().StartBackgroundMonitors(runCtx)
 	}
 
 	r.captureOnce(runCtx)

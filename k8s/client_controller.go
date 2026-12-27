@@ -623,6 +623,18 @@ func (c *Controller) Start(ctx context.Context, resync time.Duration) error {
 		c.setupDevicesHandler(ctx, devFn)
 	}
 
+	c.StartBackgroundMonitors(ctx)
+
+	return nil
+}
+
+// StartBackgroundMonitors starts API connectivity monitoring, reconnect wiring,
+// and optional KSM/SLI background collectors tied to ctx.
+func (c *Controller) StartBackgroundMonitors(ctx context.Context) {
+	if ctx == nil {
+		return
+	}
+
 	// Wire up reconnect callback to trigger immediate health check when user presses Retry
 	if c.healthTracker != nil {
 		c.healthTracker.SetOnTryReconnect(func() {
@@ -640,8 +652,6 @@ func (c *Controller) Start(ctx context.Context, resync time.Duration) error {
 
 	// Start API health monitor - makes periodic live API calls to detect connection loss
 	c.startAPIHealthMonitor(ctx)
-
-	return nil
 }
 
 // StartInformers starts Kubernetes resource informers and waits for core

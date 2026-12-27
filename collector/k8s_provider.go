@@ -25,6 +25,7 @@ type K8sSnapshotProvider struct {
 	metricsSource     metrics.MetricsSource
 	warmupTimeout     time.Duration
 	skipMetricsWarmup bool
+	lifecycleCtx      context.Context
 	builder           *snapshot.Builder
 }
 
@@ -45,6 +46,13 @@ func (p *K8sSnapshotProvider) SetSkipMetricsWarmup(skip bool) {
 	p.skipMetricsWarmup = skip
 }
 
+// SetLifecycleContext sets the long-lived context governing Kubernetes informer
+// watchers started by WaitReady so a shorter warmup deadline never terminates
+// active watches.
+func (p *K8sSnapshotProvider) SetLifecycleContext(ctx context.Context) {
+	p.lifecycleCtx = ctx
+}
+
 // WaitReady starts Kubernetes informers and waits for core caches to sync, then
 // waits for metrics source warmup if supported.
 func (p *K8sSnapshotProvider) WaitReady(ctx context.Context) error {
@@ -52,19 +60,30 @@ func (p *K8sSnapshotProvider) WaitReady(ctx context.Context) error {
 	ctrl.SetMetricsSource(p.metricsSource)
 
 	syncTimeout := p.warmupTimeout
+	if syncTimeout <= 0 {
+		syncTimeout = 20 * time.Second
+	}
 	if deadline, ok := ctx.Deadline(); ok {
-		if remaining := time.Until(deadline); remaining > 0 {
+		if remaining := time.Until(deadline); remaining > 0 && remaining < syncTimeout {
 			syncTimeout = remaining
 		}
 	}
 
-	if err := ctrl.StartInformers(ctx, 30*time.Second, syncTimeout); err != nil {
+	informerCtx := p.lifecycleCtx
+	if informerCtx == nil {
+		informerCtx = ctx
+	}
+
+	if err := ctrl.StartInformers(informerCtx, 30*time.Second, syncTimeout); err != nil {
 		return err
 	}
 
 	if !p.skipMetricsWarmup && p.metricsSource != nil {
 		if waiter, ok := p.metricsSource.(WarmupWaiter); ok {
-			if err := waiter.WaitForWarmup(ctx); err != nil {
+			warmupCtx, warmupCancel := context.WithTimeout(ctx, syncTimeout)
+			err := waiter.WaitForWarmup(warmupCtx)
+			warmupCancel()
+			if err != nil {
 				return fmt.Errorf("waiting for metrics warmup: %w", err)
 			}
 		}
@@ -73,7 +92,7 @@ func (p *K8sSnapshotProvider) WaitReady(ctx context.Context) error {
 	if p.skipMetricsWarmup {
 		// Fire initial KSM/SLI scrapes asynchronously so interactive startup is instant.
 		go func() {
-			enrichCtx, enrichCancel := context.WithTimeout(context.Background(), 2500*time.Millisecond)
+			enrichCtx, enrichCancel := context.WithTimeout(informerCtx, 2500*time.Millisecond)
 			defer enrichCancel()
 			var wg sync.WaitGroup
 			if ksmCol := ctrl.KSMCollector(); ksmCol != nil && ksmCol.Enabled() {

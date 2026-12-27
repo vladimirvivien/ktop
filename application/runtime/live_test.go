@@ -10,6 +10,10 @@ import (
 
 	"github.com/vladimirvivien/ktop/health"
 	"github.com/vladimirvivien/ktop/internal/snapshot"
+	"github.com/vladimirvivien/ktop/k8s"
+	coreV1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 type fakeProvider struct {
@@ -191,5 +195,82 @@ func TestLiveRuntime_APIHealthAndAsyncReconnect(t *testing.T) {
 	case <-reconnected:
 	case <-time.After(time.Second):
 		t.Fatal("timed out waiting for async TryReconnect")
+	}
+}
+
+func TestLiveRuntime_InformersObserveNewPodsAfterStartup(t *testing.T) {
+	initialPod := &coreV1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "coredns-0", Namespace: "kube-system"},
+		Status:     coreV1.PodStatus{Phase: coreV1.PodRunning},
+	}
+	initialNS := &coreV1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "kube-system"},
+	}
+	fakeClient := fake.NewSimpleClientset(initialNS, initialPod)
+	k8sC := k8s.NewWithClient(fakeClient, k8s.AllNamespaces, "test-ctx", nil)
+
+	firstSnapCh := make(chan struct{}, 1)
+	sawNewPodCh := make(chan struct{}, 1)
+
+	rt, err := NewLiveRuntime(k8sC, nil, LiveOptions{
+		PollInterval:      25 * time.Millisecond,
+		WarmupTimeout:     2 * time.Second,
+		SkipMetricsWarmup: true,
+		OnSnapshot: func(s *snapshot.Snapshot) {
+			select {
+			case firstSnapCh <- struct{}{}:
+			default:
+			}
+			for _, p := range s.Pods {
+				if p.Namespace == "load-test" && p.Name == "api-server-1" {
+					select {
+					case sawNewPodCh <- struct{}{}:
+					default:
+					}
+				}
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewLiveRuntime failed: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- rt.Run(ctx)
+	}()
+
+	select {
+	case <-firstSnapCh:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for initial snapshot")
+	}
+
+	// Create a new namespace and pod AFTER WaitReady has finished and readyCancel() ran.
+	if _, err := fakeClient.CoreV1().Namespaces().Create(ctx, &coreV1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{Name: "load-test"},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to create load-test namespace: %v", err)
+	}
+	if _, err := fakeClient.CoreV1().Pods("load-test").Create(ctx, &coreV1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "api-server-1", Namespace: "load-test"},
+		Status:     coreV1.PodStatus{Phase: coreV1.PodRunning},
+	}, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("failed to create load-test pod: %v", err)
+	}
+
+	select {
+	case <-sawNewPodCh:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for LiveRuntime informers to observe post-startup pod")
+	}
+
+	rt.Stop()
+	if err := <-errCh; err != nil {
+		t.Fatalf("Run returned unexpected error: %v", err)
 	}
 }

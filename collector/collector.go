@@ -104,6 +104,9 @@ func (c *Collector) Collect(ctx context.Context) (*Aggregate, error) {
 	}
 
 	c.progress("waiting for cluster readiness...")
+	if lp, ok := c.provider.(interface{ SetLifecycleContext(context.Context) }); ok {
+		lp.SetLifecycleContext(ctx)
+	}
 	warmupCtx, warmupCancel := context.WithTimeout(ctx, warmupTimeout)
 	defer warmupCancel()
 
