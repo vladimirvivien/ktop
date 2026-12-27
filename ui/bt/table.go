@@ -69,7 +69,7 @@ func RenderTable(theme Theme, cols []TableColumn, rows []TableRow, opts TableOpt
 			hdrParts = append(hdrParts, headerStyle.Render(cell))
 		}
 	}
-	headerLine := " " + strings.Join(hdrParts, "  ")
+	headerLine := "  " + strings.Join(hdrParts, "  ")
 	headerLine = FitLine(headerLine, w)
 	dividerLine := sepStyle.Render(strings.Repeat("─", w))
 
@@ -125,9 +125,9 @@ func RenderTable(theme Theme, cols []TableColumn, rows []TableRow, opts TableOpt
 			parts = append(parts, alignStyled(raw, widths[vi], cols[colIdx].AlignRight))
 		}
 
-		prefix := " "
+		prefix := "  "
 		if isSelected {
-			prefix = "▸"
+			prefix = "▸ "
 		}
 		line := prefix + strings.Join(parts, "  ")
 		line = FitLine(line, w)
@@ -164,7 +164,7 @@ func selectVisibleColumns(cols []TableColumn, totalW int) []int {
 	// Include columns up to the highest priority tier whose minimum widths fit.
 	for tier := maxPrio; tier >= 0; tier-- {
 		var indices []int
-		minSum := 1 // leading selection glyph
+		minSum := 2 // leading selection gutter ("▸ " / "  ")
 		for i, c := range cols {
 			if c.Priority <= tier {
 				if len(indices) > 0 {
@@ -183,7 +183,7 @@ func selectVisibleColumns(cols []TableColumn, totalW int) []int {
 
 func computeColumnWidths(visible []int, cols []TableColumn, totalW int) []int {
 	widths := make([]int, len(visible))
-	used := 1 // leading gutter
+	used := 2 // leading gutter ("▸ " / "  ")
 	totalFlex := 0
 	for vi, colIdx := range visible {
 		if vi > 0 {

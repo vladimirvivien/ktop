@@ -23,17 +23,19 @@ type OverlaySeries struct {
 
 // AreaChartOpts configures a multi-row braille area/overlay chart.
 type AreaChartOpts struct {
-	Width        int
-	Height       int
-	MaxValue     float64 // 0 enables auto-scaling from series data
-	YTopLabel    string
-	YMidLabel    string
-	YBotLabel    string
-	XStartLabel  string
-	XEndLabel    string
-	ShowGrid     bool    // renders a faint mid-height reference rule in empty cells
-	RefLineValue float64 // optional horizontal reference value (e.g. scheduled requests %)
-	Overlays     []OverlaySeries
+	Width         int
+	Height        int
+	MaxValue      float64 // 0 enables auto-scaling from series data
+	ColorScaleMax float64 // optional true scale ceiling (e.g. 100) so auto-Y zoom preserves truthful thermal colors
+	YTopLabel     string
+	YMidLabel     string
+	YBotLabel     string
+	XStartLabel   string
+	XEndLabel     string
+	ShowGrid      bool    // renders a faint mid-height reference rule in empty cells
+	RefLineValue  float64 // optional horizontal reference value (e.g. scheduled requests %)
+	RefLineLabel  string  // optional inline right-aligned tag on the reference line (e.g. "req 38%")
+	Overlays      []OverlaySeries
 }
 
 // RenderAreaChart renders a high-resolution 2x4 sub-cell braille area graph with
@@ -156,11 +158,25 @@ func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
 		refRow := -1
 		if opts.RefLineValue > 0 && opts.RefLineValue <= maxVal && plotH >= 2 {
 			refSY := subRows - 1 - int(math.Round((opts.RefLineValue/maxVal)*float64(subRows-1)))
-			refRow = clampInt(refSY/4, 0, plotH-1)
+			candidate := clampInt(refSY/4, 0, plotH-1)
+			// Omit reference line when it lands directly on the bottom 0% x-axis row.
+			if candidate < plotH-1 {
+				refRow = candidate
+			}
 		}
 		midRow := -1
 		if opts.ShowGrid && plotH >= 4 {
 			midRow = plotH / 2
+		}
+
+		refTag := ""
+		refTagStart := plotW
+		if refRow >= 0 && opts.RefLineLabel != "" {
+			tag := " " + opts.RefLineLabel + " "
+			if tw := len(tag); tw+4 < plotW {
+				refTag = tag
+				refTagStart = plotW - tw
+			}
 		}
 
 		for r := 0; r < plotH; r++ {
@@ -172,9 +188,28 @@ func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
 			if plotH == 1 {
 				heightRatio = 0.5
 			}
-			rowStyle := theme.StyleFG(theme.ThermalColor(heightRatio))
+			colorRatio := heightRatio
+			if opts.ColorScaleMax > 0 {
+				colorRatio = (heightRatio * maxVal) / opts.ColorScaleMax
+			}
+			rowStyle := theme.StyleFG(theme.ThermalColor(colorRatio))
 			for c := 0; c < plotW; c++ {
-				if grid[r][c] != 0 {
+				if r == refRow && refTag != "" && c == refTagStart {
+					allEmpty := true
+					for j := refTagStart; j < plotW; j++ {
+						if grid[r][j] != 0 {
+							allEmpty = false
+							break
+						}
+					}
+					if allEmpty {
+						row.WriteString(refStyle.Render(refTag))
+						break
+					}
+				}
+				if r == refRow && refTag != "" && c >= refTagStart && grid[r][c] == 0 {
+					row.WriteString(refStyle.Render(string(refTag[c-refTagStart])))
+				} else if grid[r][c] != 0 {
 					row.WriteString(rowStyle.Render(string(0x2800 | grid[r][c])))
 				} else if r == refRow {
 					row.WriteString(refStyle.Render("┄"))
@@ -305,13 +340,24 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 		if showLabels {
 			center.WriteString(axisStyle.Render("   ┼"))
 		}
+		topTag := opts.TopLabel
+		if topTag == "" {
+			topTag = "TOP"
+		}
+		botTag := opts.BottomLabel
+		if botTag == "" {
+			botTag = "BOT"
+		}
+		var noteParts []string
+		if opts.TopScaleLabel != "" {
+			noteParts = append(noteParts, topStyle.Render(topTag)+" "+axisStyle.Render(opts.TopScaleLabel))
+		}
+		if opts.BottomScaleLabel != "" {
+			noteParts = append(noteParts, botStyle.Render(botTag)+" "+axisStyle.Render(opts.BottomScaleLabel))
+		}
 		rightNote := ""
-		if opts.TopScaleLabel != "" && opts.BottomScaleLabel != "" {
-			rightNote = " ↑" + opts.TopScaleLabel + " · ↓" + opts.BottomScaleLabel + " "
-		} else if opts.TopScaleLabel != "" {
-			rightNote = " ↑" + opts.TopScaleLabel + " "
-		} else if opts.BottomScaleLabel != "" {
-			rightNote = " ↓" + opts.BottomScaleLabel + " "
+		if len(noteParts) > 0 {
+			rightNote = " " + strings.Join(noteParts, axisStyle.Render(" · ")) + " "
 		}
 		rw := lipgloss.Width(rightNote)
 		if rw > plotW-2 {
@@ -321,7 +367,7 @@ func RenderMirrorChart(theme Theme, topSeries, bottomSeries []float64, opts Mirr
 		mid := max(0, plotW-rw)
 		center.WriteString(centerStyle.Render(strings.Repeat("─", mid)))
 		if rw > 0 {
-			center.WriteString(axisStyle.Render(rightNote))
+			center.WriteString(rightNote)
 		}
 		lines = append(lines, center.String())
 	}

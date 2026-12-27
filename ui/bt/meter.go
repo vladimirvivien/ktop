@@ -59,7 +59,7 @@ func RenderMeter(theme Theme, ratio float64, width int, thermal bool, customColo
 			}
 			b.WriteString(theme.StyleFG(c).Render(string(fractionalBlocks[partIdx-1])))
 		} else {
-			b.WriteString(trackStyle.Render("░"))
+			b.WriteString(trackStyle.Render("─"))
 		}
 	}
 	return b.String()

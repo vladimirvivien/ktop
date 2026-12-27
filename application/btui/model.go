@@ -452,9 +452,12 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 		return m, cmd
 	}
 
-	// Row 1 holds the 1-row tab bar (row 0 is the static info header).
-	if msg.Y == 1 {
-		for _, b := range bt.TopBarBounds(w, m.tabItems()) {
+	tabH := m.tabBarHeight(h)
+	topChromeH := 1 + tabH
+
+	// Rows 1..topChromeH-1 hold the tab bar (row 0 is the static info header).
+	if msg.Y >= 1 && msg.Y < topChromeH {
+		for _, b := range bt.TabBarBounds(w, m.tabItems(), tabH == 3) {
 			if msg.X >= b.StartX && msg.X < b.EndX && b.Index < len(m.pages) {
 				m.activeIdx = b.Index
 				return m, nil
@@ -463,11 +466,11 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 		return m, nil
 	}
 
-	// Delegate workspace body clicks (offset Y by 2 top chrome rows: info header + tab bar).
-	bodyH := max(1, h-3)
-	if msg.Y >= 2 && msg.Y < 2+bodyH {
+	// Delegate workspace body clicks below info header + tab bar.
+	bodyH := max(1, h-topChromeH-1)
+	if msg.Y >= topChromeH && msg.Y < topChromeH+bodyH {
 		if page := m.activePage(); page != nil {
-			return m, page.HandleMouseClick(msg.X, msg.Y-2, w, bodyH)
+			return m, page.HandleMouseClick(msg.X, msg.Y-topChromeH, w, bodyH)
 		}
 	}
 	return m, nil
@@ -483,10 +486,11 @@ func (m *RootModel) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd)
 		return m, nil
 	}
 
-	bodyH := max(1, h-3)
-	if msg.Y >= 2 && msg.Y < 2+bodyH {
+	topChromeH := 1 + m.tabBarHeight(h)
+	bodyH := max(1, h-topChromeH-1)
+	if msg.Y >= topChromeH && msg.Y < topChromeH+bodyH {
 		if page := m.activePage(); page != nil {
-			return m, page.HandleMouseWheel(msg.X, msg.Y-2, w, bodyH, up)
+			return m, page.HandleMouseWheel(msg.X, msg.Y-topChromeH, w, bodyH, up)
 		}
 	}
 	return m, nil
@@ -640,12 +644,20 @@ func (m *RootModel) View() tea.View {
 	return v
 }
 
+func (m *RootModel) tabBarHeight(h int) int {
+	if h >= 30 {
+		return 3
+	}
+	return 1
+}
+
 func (m *RootModel) renderBase(w, h int) string {
+	tabH := m.tabBarHeight(h)
 	infoBar := bt.RenderInfoHeader(m.theme, w, m.infoHeaderOpts())
-	tabBar := bt.RenderTopBar(m.theme, w, m.tabItems(), m.activeIdx, "")
+	tabBar := bt.RenderTabBar(m.theme, w, m.tabItems(), m.activeIdx, tabH == 3)
 	keyBar := bt.RenderKeyBar(m.theme, w, m.keyHints(), m.renderRightNote())
 
-	availH := max(1, h-3)
+	availH := max(1, h-1-tabH-1)
 
 	var body string
 	if m.inSplash() {

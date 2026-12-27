@@ -533,12 +533,12 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 	}
 
 	// Compact 12-cell aligned meters for Nodes & Pods; scannable workload/storage line on row 3.
-	invBarW := clampInt(rightW-30, 8, 14)
+	invBarW := clampInt(rightW-31, 8, 14)
 	rightLines := []string{
 		p.renderInventoryRow(theme, "Nodes", fmt.Sprintf("%d/%d Ready", s.NodesReady, s.NodesCount), p.gNodes.Value(), invBarW, theme.OK),
 		p.renderInventoryRow(theme, "Pods", fmt.Sprintf("%d/%d Run", s.PodsRunning, s.PodsAvailable), p.gPods.Value(), invBarW, theme.Accent),
 		fmt.Sprintf(" %s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "Worklds")),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-9s", "Workloads")),
 			theme.StyleFG(theme.Text).Render(fmt.Sprintf("Dep %d/%d · DS %d/%d · STS %d · Jobs %d · PVCs %d",
 				s.DeploymentsReady, s.DeploymentsTotal, s.DaemonSetsReady, s.DaemonSetsDesired,
 				s.StatefulSetsReady, s.JobsCount, s.PVCCount)),
@@ -599,7 +599,7 @@ func (p *OverviewPage) buildSignalPills(theme bt.Theme, snap *snapshot.Snapshot)
 // so adjacent rows align into crisp vertical columns.
 func (p *OverviewPage) renderInventoryRow(theme bt.Theme, label, counts string, ratio float64, barW int, col color.Color) string {
 	pct := int(math.Round(ratio * 100))
-	lbl := theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", label))
+	lbl := theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-9s", label))
 	cnt := theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", counts))
 	bar := bt.RenderMeter(theme, ratio, barW, false, col)
 	pctStr := theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3d%%", pct))
@@ -644,18 +644,27 @@ func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.S
 
 	maxY := choosePercentCeiling(math.Max(series.PeakCPU, cpuPct), reqPct, p.autoScaleY && len(overlays) == 0)
 
+	refVal := 0.0
+	refLbl := ""
+	if reqPct > 3 {
+		refVal = reqPct
+		refLbl = fmt.Sprintf("req %.0f%%", reqPct)
+	}
+
 	chart := bt.RenderAreaChart(theme, series.CPU, bt.AreaChartOpts{
-		Width:        max(10, w-2),
-		Height:       max(2, h-2),
-		MaxValue:     maxY,
-		YTopLabel:    fmt.Sprintf("%.0f%%", maxY),
-		YMidLabel:    fmt.Sprintf("%.0f%%", maxY/2),
-		YBotLabel:    "0%",
-		XStartLabel:  win.label,
-		XEndLabel:    "now",
-		ShowGrid:     true,
-		RefLineValue: reqPct,
-		Overlays:     overlays,
+		Width:         max(10, w-2),
+		Height:        max(2, h-2),
+		MaxValue:      maxY,
+		ColorScaleMax: 100,
+		YTopLabel:     fmt.Sprintf("%.0f%%", maxY),
+		YMidLabel:     fmt.Sprintf("%.0f%%", maxY/2),
+		YBotLabel:     "0%",
+		XStartLabel:   win.label,
+		XEndLabel:     "now",
+		ShowGrid:      true,
+		RefLineValue:  refVal,
+		RefLineLabel:  refLbl,
+		Overlays:      overlays,
 	})
 
 	modeTag := ""
@@ -696,18 +705,27 @@ func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.S
 
 	maxY := choosePercentCeiling(math.Max(series.PeakMem, memPct), reqPct, p.autoScaleY && len(overlays) == 0)
 
+	refVal := 0.0
+	refLbl := ""
+	if reqPct > 3 {
+		refVal = reqPct
+		refLbl = fmt.Sprintf("req %.0f%%", reqPct)
+	}
+
 	chart := bt.RenderAreaChart(theme, series.Mem, bt.AreaChartOpts{
-		Width:        max(10, w-2),
-		Height:       max(2, h-2),
-		MaxValue:     maxY,
-		YTopLabel:    fmt.Sprintf("%.0f%%", maxY),
-		YMidLabel:    fmt.Sprintf("%.0f%%", maxY/2),
-		YBotLabel:    "0%",
-		XStartLabel:  win.label,
-		XEndLabel:    "now",
-		ShowGrid:     true,
-		RefLineValue: reqPct,
-		Overlays:     overlays,
+		Width:         max(10, w-2),
+		Height:        max(2, h-2),
+		MaxValue:      maxY,
+		ColorScaleMax: 100,
+		YTopLabel:     fmt.Sprintf("%.0f%%", maxY),
+		YMidLabel:     fmt.Sprintf("%.0f%%", maxY/2),
+		YBotLabel:     "0%",
+		XStartLabel:   win.label,
+		XEndLabel:     "now",
+		ShowGrid:      true,
+		RefLineValue:  refVal,
+		RefLineLabel:  refLbl,
+		Overlays:      overlays,
 	})
 
 	modeTag := ""
@@ -740,17 +758,19 @@ func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.S
 		BottomScaleLabel: format.BytesRate(math.Max(txPeak, 1024)),
 		MinScale:         1024,
 	})
-	footerRight := ""
-	if snap.Network != nil && (snap.Network.Summary.DropsPerSec > 0 || snap.Network.Summary.ErrorsPerSec > 0) {
-		footerRight = fmt.Sprintf("drops %.1f/s", snap.Network.Summary.DropsPerSec)
+	dropsRate := 0.0
+	errsRate := 0.0
+	if snap.Network != nil {
+		dropsRate = snap.Network.Summary.DropsPerSec
+		errsRate = snap.Network.Summary.ErrorsPerSec
 	}
+	footerLeft := fmt.Sprintf("drops %s/s · errs %s/s", formatCompactRate(dropsRate), formatCompactRate(errsRate))
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:       "Network I/O",
-		RightTitle:  fmt.Sprintf("↓%s  ↑%s", format.BytesRate(p.gChartNetRx.Value()), format.BytesRate(p.gChartNetTx.Value())),
-		FooterLeft:  fmt.Sprintf("peak ↓%s ↑%s", format.BytesRate(rxPeak), format.BytesRate(txPeak)),
-		FooterRight: footerRight,
-		Width:       w,
-		Height:      h,
+		Title:      "Network I/O",
+		RightTitle: fmt.Sprintf("↓%s · ↑%s", format.BytesRate(p.gChartNetRx.Value()), format.BytesRate(p.gChartNetTx.Value())),
+		FooterLeft: footerLeft,
+		Width:      w,
+		Height:     h,
 	}, chart)
 }
 
@@ -776,7 +796,7 @@ func (p *OverviewPage) renderDiskPanel(theme bt.Theme, w, h int, snap *snapshot.
 	}
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:       "Disk I/O",
-		RightTitle:  fmt.Sprintf("R:%s  W:%s", format.BytesRate(p.gChartDiskRd.Value()), format.BytesRate(p.gChartDiskWr.Value())),
+		RightTitle:  fmt.Sprintf("R %s · W %s", format.BytesRate(p.gChartDiskRd.Value()), format.BytesRate(p.gChartDiskWr.Value())),
 		FooterLeft:  fmt.Sprintf("PVs: %d · PVCs: %d · Vols: %d", s.PVCount, s.PVCCount, s.VolumesInUse),
 		FooterRight: footerRight,
 		Width:       w,
@@ -855,7 +875,7 @@ func (p *OverviewPage) renderHotspotsPanel(theme bt.Theme, w, h int) string {
 			glyph = "▲"
 			col = theme.Warn
 		case 1:
-			glyph = "⚡"
+			glyph = "◆"
 			col = theme.Accent
 		}
 
@@ -1027,6 +1047,16 @@ func shortNodeName(name string) string {
 		return name
 	}
 	return name[len(name)-12:]
+}
+
+func formatCompactRate(v float64) string {
+	if v <= 0.05 {
+		return "0"
+	}
+	if v < 10 {
+		return fmt.Sprintf("%.1f", v)
+	}
+	return fmt.Sprintf("%.0f", v)
 }
 
 func clampInt(v, lo, hi int) int {

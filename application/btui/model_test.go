@@ -142,12 +142,12 @@ func TestRootModel_TabSwitchingMouseAndReconnect(t *testing.T) {
 	})
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 38})
 
-	// Click tab 8 (Devices) on row 1 (row 0 is the static informational header).
-	bounds := bt.TopBarBounds(140, m.tabItems())
+	// Click tab 8 (Devices) on row 2 inside the 3-row bordered tab strip (row 0 is the static info header).
+	bounds := bt.TabBarBounds(140, m.tabItems(), true)
 	if len(bounds) != 8 {
 		t.Fatalf("expected 8 tab bounds at 140 cols, got %d", len(bounds))
 	}
-	m.Update(tea.MouseClickMsg{X: bounds[7].StartX + 1, Y: 1, Button: tea.MouseLeft})
+	m.Update(tea.MouseClickMsg{X: bounds[7].StartX + 1, Y: 2, Button: tea.MouseLeft})
 	if m.activeIdx != 7 {
 		t.Fatalf("expected clicking Devices tab to select index 7, got %d", m.activeIdx)
 	}

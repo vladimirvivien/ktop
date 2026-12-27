@@ -308,6 +308,100 @@ func shouldUseCompactTabs(width int, tabs []TabItem) bool {
 	return total > width
 }
 
+func shouldUseCompactBorderedTabs(width int, tabs []TabItem) bool {
+	total := 1 // leading left margin
+	for _, tab := range tabs {
+		total += lipgloss.Width(resolveTabLabel(tab, false)) + 2 // left & right borders
+	}
+	return total > width
+}
+
+// TabBarBounds computes horizontal hit-test bounds matching RenderTabBar.
+func TabBarBounds(width int, tabs []TabItem, bordered bool) []TabBound {
+	if !bordered {
+		return TopBarBounds(width, tabs)
+	}
+	if width <= 0 || len(tabs) == 0 {
+		return nil
+	}
+	compact := shouldUseCompactBorderedTabs(width, tabs)
+	x := 1 // leading left margin
+	bounds := make([]TabBound, 0, len(tabs))
+	for i, tab := range tabs {
+		w := lipgloss.Width(resolveTabLabel(tab, compact)) + 2
+		if x+w > width {
+			break
+		}
+		bounds = append(bounds, TabBound{
+			Index:  i,
+			StartX: x,
+			EndX:   x + w,
+		})
+		x += w
+	}
+	return bounds
+}
+
+// RenderTabBar renders either a 3-row folder-style bordered tab strip (when bordered
+// is true) or the compact 1-row borderless tab bar (when bordered is false).
+func RenderTabBar(theme Theme, width int, tabs []TabItem, activeIdx int, bordered bool) string {
+	if !bordered {
+		return RenderTopBar(theme, width, tabs, activeIdx, "")
+	}
+	if width <= 0 {
+		return ""
+	}
+
+	compact := shouldUseCompactBorderedTabs(width, tabs)
+
+	inactiveBorder := theme.StyleFG(theme.Border)
+	activeBorder := theme.StyleFG(theme.BorderFocus)
+	inactiveLabel := theme.StyleFG(theme.Muted)
+	activeLabel := theme.StyleFG(theme.TitleFocus).Bold(true)
+	if theme.Monochrome {
+		inactiveBorder = lipgloss.NewStyle().Faint(true)
+		activeBorder = lipgloss.NewStyle().Bold(true)
+		inactiveLabel = lipgloss.NewStyle().Faint(true)
+		activeLabel = lipgloss.NewStyle().Bold(true).Reverse(true)
+	}
+
+	var top, mid, bot strings.Builder
+	top.WriteByte(' ')
+	mid.WriteByte(' ')
+	bot.WriteString(inactiveBorder.Render("─"))
+
+	usedW := 1
+	for i, tab := range tabs {
+		label := resolveTabLabel(tab, compact)
+		iw := lipgloss.Width(label)
+		tabW := iw + 2
+		if usedW+tabW > width {
+			break
+		}
+		usedW += tabW
+
+		if i == activeIdx {
+			top.WriteString(activeBorder.Render("╭" + strings.Repeat("─", iw) + "╮"))
+			mid.WriteString(activeBorder.Render("│") + activeLabel.Render(label) + activeBorder.Render("│"))
+			bot.WriteString(activeBorder.Render("╯") + strings.Repeat(" ", iw) + activeBorder.Render("╰"))
+		} else {
+			top.WriteString(inactiveBorder.Render("╭" + strings.Repeat("─", iw) + "╮"))
+			mid.WriteString(inactiveBorder.Render("│") + inactiveLabel.Render(label) + inactiveBorder.Render("│"))
+			bot.WriteString(inactiveBorder.Render("┴" + strings.Repeat("─", iw) + "┴"))
+		}
+	}
+
+	if rem := width - usedW; rem > 0 {
+		top.WriteString(strings.Repeat(" ", rem))
+		mid.WriteString(strings.Repeat(" ", rem))
+		bot.WriteString(inactiveBorder.Render(strings.Repeat("─", rem)))
+	}
+
+	return FitLine(top.String(), width) + "\n" +
+		FitLine(mid.String(), width) + "\n" +
+		FitLine(bot.String(), width)
+}
+
 // TopBarBounds computes exact horizontal hit-test bounds matching RenderTopBar.
 func TopBarBounds(width int, tabs []TabItem) []TabBound {
 	if width <= 0 || len(tabs) == 0 {

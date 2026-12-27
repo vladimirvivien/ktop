@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"charm.land/lipgloss/v2"
+	"github.com/charmbracelet/x/ansi"
 	itheme "github.com/vladimirvivien/ktop/internal/theme"
 )
 
@@ -138,6 +139,51 @@ func TestRenderTopBarToastAndTable_Geometry(t *testing.T) {
 		if bounds[len(bounds)-1].EndX > w {
 			t.Fatalf("TopBarBounds(width=%d) overflowed: EndX=%d", w, bounds[len(bounds)-1].EndX)
 		}
+
+		tabBar := RenderTabBar(theme, w, tabs, 1, true)
+		tabLines := strings.Split(tabBar, "\n")
+		if len(tabLines) != 3 {
+			t.Fatalf("RenderTabBar(width=%d, bordered=true) lines = %d, want 3", w, len(tabLines))
+		}
+		for i, line := range tabLines {
+			if got := lipgloss.Width(line); got != w {
+				t.Fatalf("RenderTabBar(width=%d) line %d width = %d, want %d", w, i, got, w)
+			}
+		}
+		bBounds := TabBarBounds(w, tabs, true)
+		if len(bBounds) != len(tabs) {
+			t.Fatalf("TabBarBounds(width=%d, bordered=true) got %d tabs, want %d", w, len(bBounds), len(tabs))
+		}
+		if bBounds[len(bBounds)-1].EndX > w {
+			t.Fatalf("TabBarBounds(width=%d, bordered=true) overflowed: EndX=%d", w, bBounds[len(bBounds)-1].EndX)
+		}
+	}
+
+	mirror := RenderMirrorChart(theme, []float64{1000, 2900}, []float64{12000, 33300}, MirrorChartOpts{
+		Width:            60,
+		Height:           5,
+		TopLabel:         "RX",
+		BottomLabel:      "TX",
+		TopColor:         theme.RxColor,
+		BottomColor:      theme.TxColor,
+		ShowCenterline:   true,
+		TopScaleLabel:    "2.9K/s",
+		BottomScaleLabel: "33.3K/s",
+	})
+	if !strings.Contains(mirror, "RX") || !strings.Contains(mirror, "2.9K/s") || !strings.Contains(mirror, "TX") || !strings.Contains(mirror, "33.3K/s") {
+		t.Fatalf("expected explicit RX/TX centerline scale labels in RenderMirrorChart")
+	}
+
+	area := RenderAreaChart(theme, []float64{15, 18, 19}, AreaChartOpts{
+		Width:         60,
+		Height:        8,
+		MaxValue:      50,
+		ColorScaleMax: 100,
+		RefLineValue:  38,
+		RefLineLabel:  "req 38%",
+	})
+	if !strings.Contains(ansi.Strip(area), "req 38%") {
+		t.Fatalf("expected inline RefLineLabel in RenderAreaChart")
 	}
 
 	base := RenderPanel(theme, PanelOpts{Title: "Base", Width: 80, Height: 16}, "body")
