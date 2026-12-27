@@ -295,6 +295,48 @@ func (a *App) resolveObjectYAML(kind, namespace, name string) (string, error) {
 			return "", err
 		}
 		return k8s.FormatObjectYAML(job)
+	case "PersistentVolumeClaim":
+		pvc, err := ctrl.GetPVC(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(pvc)
+	case "PersistentVolume":
+		pv, err := ctrl.GetPV(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(pv)
+	case "Service":
+		svc, err := ctrl.GetService(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(svc)
+	case "Ingress":
+		ing, err := ctrl.GetIngress(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(ing)
+	case "Event":
+		ev, err := ctrl.GetEvent(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(ev)
+	case "ResourceSlice":
+		rs, err := ctrl.GetResourceSlice(ctx, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(rs)
+	case "ResourceClaim":
+		rc, err := ctrl.GetResourceClaim(ctx, namespace, name)
+		if err != nil {
+			return "", err
+		}
+		return k8s.FormatObjectYAML(rc)
 	default:
 		return "", fmt.Errorf("YAML lookup not wired for %s", kind)
 	}

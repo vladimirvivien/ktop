@@ -78,6 +78,8 @@ type RootModel struct {
 	history *history.Store
 
 	inspector   *InspectorModal
+	helpOpen    bool
+	nsPicker    *NamespacePicker
 	yamlLookup  YAMLResolver
 	logStarter  LogStreamStarter
 	logSend     func(tea.Msg)
@@ -111,19 +113,26 @@ func NewRootModel(cfg RootConfig) *RootModel {
 	persistCols := !cfg.DemoMode
 	nodesPage := NewNodesPage(cfg.ShowAllColumns, cfg.NodeColumns, cfg.NodeSortCol, cfg.NodeSortAsc, persistCols)
 	podsPage := NewPodsPage(cfg.ShowAllColumns, cfg.PodColumns, cfg.PodSortCol, cfg.PodSortAsc, persistCols)
-	podsPage.SetNamespace(cfg.Namespace)
 	workloadsPage := NewWorkloadsPage()
-	workloadsPage.SetNamespace(cfg.Namespace)
+	storagePage := NewStoragePage()
+	networkPage := NewNetworkPage()
+	eventsPage := NewEventsPage()
+	devicesPage := NewDevicesPage()
 
 	pages := []PageModel{
 		NewOverviewPage(),
 		nodesPage,
 		podsPage,
 		workloadsPage,
-		newPlaceholderPage("storage", "Storage", "Str", "5", "Storage workspace (PersistentVolumeClaims with fill/inode bars & PersistentVolumes)."),
-		newPlaceholderPage("network", "Network", "Net", "6", "Network workspace (Services, EndpointSlices, Ingresses, RX/TX & drops/errors)."),
-		newPlaceholderPage("events", "Events", "Evt", "7", "Live Events stream ([w] warnings-only, [f] freeze/pause, [g] cross-tab jump)."),
-		newPlaceholderPage("devices", "Devices", "Dev", "8", "Accelerators & Kubernetes DRA (ResourceSlices, ResourceClaims, DeviceClasses)."),
+		storagePage,
+		networkPage,
+		eventsPage,
+		devicesPage,
+	}
+	for _, p := range pages {
+		if na, ok := p.(NamespaceAware); ok {
+			na.SetNamespace(cfg.Namespace)
+		}
 	}
 
 	m := &RootModel{
@@ -360,6 +369,30 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if m.helpOpen {
+		switch k {
+		case "esc", "?", "q":
+			m.helpOpen = false
+		}
+		return m, nil
+	}
+
+	if m.nsPicker != nil {
+		chosen, closed := m.nsPicker.HandleKey(msg)
+		if closed {
+			m.nsPicker = nil
+			if chosen != "" && chosen != m.namespace {
+				m.setNamespace(chosen)
+				return m, m.showToast(bt.ToastOpts{
+					Level:   bt.ToastInfo,
+					Title:   "Namespace",
+					Message: "Scoped to " + chosen,
+				}, 2*time.Second)
+			}
+		}
+		return m, nil
+	}
+
 	if m.inspector != nil {
 		closed, cmd := m.inspector.HandleKey(msg, m.snap, m.height)
 		if closed {
@@ -385,6 +418,12 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch k {
 	case "q":
 		return m, tea.Quit
+	case "?":
+		m.helpOpen = true
+		return m, nil
+	case "N":
+		m.nsPicker = NewNamespacePicker(m.snap, m.namespace)
+		return m, nil
 	case "T":
 		m.cycleTheme()
 		return m, nil
@@ -442,6 +481,15 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 	}
 	w := max(m.width, 60)
 	h := max(m.height, 18)
+
+	if m.helpOpen {
+		m.helpOpen = false
+		return m, nil
+	}
+	if m.nsPicker != nil {
+		m.nsPicker = nil
+		return m, nil
+	}
 
 	if m.inspector != nil {
 		closed, cmd := m.inspector.HandleMouseClick(msg.X, msg.Y, w, h, m.snap)
@@ -559,6 +607,18 @@ func (m *RootModel) showToast(opts bt.ToastOpts, ttl time.Duration) tea.Cmd {
 	})
 }
 
+func (m *RootModel) setNamespace(ns string) {
+	if ns == "" {
+		ns = "all"
+	}
+	m.namespace = ns
+	for _, p := range m.pages {
+		if na, ok := p.(NamespaceAware); ok {
+			na.SetNamespace(ns)
+		}
+	}
+}
+
 func (m *RootModel) selectPageByID(id string) {
 	target := strings.ToLower(strings.TrimSpace(id))
 	for i, p := range m.pages {
@@ -620,7 +680,11 @@ func (m *RootModel) View() tea.View {
 	}
 
 	content := m.renderBase(w, h)
-	if m.inspector != nil && m.snap != nil {
+	if m.helpOpen {
+		content = bt.CompositeModal(m.theme, content, RenderHelpModal(m.theme, w, h), w, h)
+	} else if m.nsPicker != nil {
+		content = bt.CompositeModal(m.theme, content, m.nsPicker.View(m.theme, w, h), w, h)
+	} else if m.inspector != nil && m.snap != nil {
 		modal := m.inspector.View(m.theme, w, h, m.snap)
 		content = bt.CompositeModal(m.theme, content, modal, w, h)
 	} else if !m.inSplash() {
@@ -777,6 +841,17 @@ func (m *RootModel) renderRightNote() string {
 }
 
 func (m *RootModel) keyHints() []bt.KeyHint {
+	if m.helpOpen {
+		return []bt.KeyHint{{Key: "?/esc", Label: "close help"}}
+	}
+	if m.nsPicker != nil {
+		return []bt.KeyHint{
+			{Key: "type", Label: "filter"},
+			{Key: "↑/↓", Label: "select"},
+			{Key: "↵", Label: "apply"},
+			{Key: "esc", Label: "cancel"},
+		}
+	}
 	if m.inspector != nil {
 		return m.inspector.KeyHints()
 	}
@@ -786,7 +861,8 @@ func (m *RootModel) keyHints() []bt.KeyHint {
 	}
 	hints = append(hints,
 		bt.KeyHint{Key: "1-8", Label: "tab"},
-		bt.KeyHint{Key: "T", Label: "theme"},
+		bt.KeyHint{Key: "N", Label: "ns"},
+		bt.KeyHint{Key: "?", Label: "help"},
 		bt.KeyHint{Key: "q", Label: "quit"},
 	)
 	return hints

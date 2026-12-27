@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/vladimirvivien/ktop/health"
 	"github.com/vladimirvivien/ktop/internal/history"
+	"github.com/vladimirvivien/ktop/internal/snapshot"
 	itheme "github.com/vladimirvivien/ktop/internal/theme"
 	"github.com/vladimirvivien/ktop/ui/bt"
 )
@@ -401,8 +402,8 @@ func TestWorkloadsPage_GridFocusExpandAndInspectorSwap(t *testing.T) {
 		t.Fatal("expected second ESC to close modal")
 	}
 
-	// Responsive geometry across tabs 1..4 at 80x24, 120x35, 180x50.
-	for _, tabKey := range []string{"1", "2", "3", "4"} {
+	// Responsive geometry across all 8 tabs (1..8) at 80x24, 120x35, 180x50.
+	for _, tabKey := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
 		m.Update(tea.KeyPressMsg{Text: tabKey})
 		for _, sz := range [][2]int{{80, 24}, {120, 35}, {180, 50}} {
 			m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
@@ -416,5 +417,151 @@ func TestWorkloadsPage_GridFocusExpandAndInspectorSwap(t *testing.T) {
 				}
 			}
 		}
+	}
+}
+
+func TestStorageNetworkEventsDevices_AndGlobalOverlays(t *testing.T) {
+	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
+	m.Update(tea.WindowSizeMsg{Width: 150, Height: 42})
+
+	// [5] Storage: PVCs with high-fill + PVs + PVC Inspector.
+	m.Update(tea.KeyPressMsg{Text: "5"})
+	sView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Storage Summary", "redis-wal-0", "88.4%", "pv-fast-01"} {
+		if !strings.Contains(sView, want) {
+			t.Fatalf("expected %q in Storage view", want)
+		}
+	}
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on PVC to open PVC Inspector")
+	}
+	m.Update(cmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorPVC {
+		t.Fatalf("expected InspectorPVC, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// [6] Network: Services (0-endpoint alert) + Ingresses + Service Inspector.
+	m.Update(tea.KeyPressMsg{Text: "6"})
+	nView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Network Summary", "api-server-svc", "orphan-webhook-svc", "api-ingress"} {
+		if !strings.Contains(nView, want) {
+			t.Fatalf("expected %q in Network view", want)
+		}
+	}
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on Service to open Service Inspector")
+	}
+	m.Update(cmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorService {
+		t.Fatalf("expected InspectorService, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// [7] Events: warnings-only 'w', pause 'f' with pending count, Event Inspector + 'g' jump to Pod.
+	m.Update(tea.KeyPressMsg{Text: "7"})
+	eView := ansi.Strip(m.View().Content)
+	if !strings.Contains(eView, "Events Summary") || !strings.Contains(eView, "BackOff") {
+		t.Fatal("expected Events Summary and BackOff in Events view")
+	}
+	m.Update(tea.KeyPressMsg{Text: "w"})
+	if !strings.Contains(ansi.Strip(m.View().Content), "[WARN ONLY]") {
+		t.Fatal("expected [WARN ONLY] badge after pressing 'w'")
+	}
+	m.Update(tea.KeyPressMsg{Text: "f"})
+	next := m.snap.Clone()
+	next.Events.Items = append(next.Events.Items, snapshot.EventData{
+		UID:       "new-evt-1",
+		Namespace: "prod",
+		Name:      "new-evt",
+		Type:      "Warning",
+		Reason:    "OOMKilling",
+		Message:   "Container exceeded memory limit",
+		LastSeen:  time.Now(),
+	})
+	m.Update(SnapshotMsg{Snapshot: next})
+	if !strings.Contains(ansi.Strip(m.View().Content), "[PAUSED +1 new]") {
+		t.Fatalf("expected [PAUSED +1 new] pending badge while Events frozen")
+	}
+	m.Update(tea.KeyPressMsg{Text: "f"}) // unfreeze
+
+	// Open Event Inspector and press 'g' to jump inline into involved object (and ESC back).
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on Event to open Event Inspector")
+	}
+	m.Update(cmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorEvent {
+		t.Fatalf("expected InspectorEvent, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Text: "g"})
+	if m.inspector.parent == nil || m.inspector.parent.Kind != InspectorEvent {
+		t.Fatalf("expected 'g' in Event Inspector to jump inline into involved resource")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inspector == nil || m.inspector.target.Kind != InspectorEvent {
+		t.Fatalf("expected ESC to return to parent Event Inspector")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// [8] Devices: DRA + Extended pools & consumers, ResourceSlice Inspector, plus CPU-only empty state.
+	m.Update(tea.KeyPressMsg{Text: "8"})
+	dView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Devices Summary", "gpu.nvidia.com", "nvidia.com/gpu", "gpu-l4-claim"} {
+		if !strings.Contains(dView, want) {
+			t.Fatalf("expected %q in Devices view", want)
+		}
+	}
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on Extended DevicePool to open Node Inspector")
+	}
+	m.Update(cmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorNode {
+		t.Fatalf("expected InspectorNode for Extended pool, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyDown})
+	_, cmd = m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on DRA DevicePool to open ResourceSlice Inspector")
+	}
+	m.Update(cmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorDevice {
+		t.Fatalf("expected InspectorDevice for DRA pool, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	cpuOnlySnap := m.snap.Clone()
+	cpuOnlySnap.Devices = &snapshot.DevicesData{}
+	m.Update(SnapshotMsg{Snapshot: cpuOnlySnap})
+	if !strings.Contains(ansi.Strip(m.View().Content), "CPU-Only Cluster") {
+		t.Fatal("expected CPU-Only Cluster empty state when no devices exist")
+	}
+
+	// '?' Help overlay open & close.
+	m.Update(tea.KeyPressMsg{Text: "?"})
+	if !strings.Contains(ansi.Strip(m.View().Content), "ktop Help") {
+		t.Fatal("expected '?' to open Help modal")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// 'N' Global Namespace picker filters & scopes all workspaces.
+	m.Update(tea.KeyPressMsg{Text: "N"})
+	if !strings.Contains(ansi.Strip(m.View().Content), "Switch Namespace") {
+		t.Fatal("expected 'N' to open Switch Namespace modal")
+	}
+	for _, ch := range "prod" {
+		m.Update(tea.KeyPressMsg{Text: string(ch)})
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if m.namespace != "prod" {
+		t.Fatalf("expected namespace to switch to 'prod', got %q", m.namespace)
+	}
+	m.Update(tea.KeyPressMsg{Text: "3"}) // Pods tab should now hide non-prod pods
+	scopedPods := ansi.Strip(m.View().Content)
+	if !strings.Contains(scopedPods, "api-server-") || strings.Contains(scopedPods, "crash-worker-") {
+		t.Fatal("expected global namespace 'prod' to scope Pods table to prod only")
 	}
 }

@@ -22,6 +22,12 @@ const (
 	InspectorPod InspectorKind = iota
 	InspectorNode
 	InspectorWorkload
+	InspectorPVC
+	InspectorPV
+	InspectorService
+	InspectorIngress
+	InspectorEvent
+	InspectorDevice
 )
 
 // InspectorTarget identifies a specific Kubernetes resource to inspect.
@@ -97,8 +103,12 @@ func (im *InspectorModal) tabLabels() []string {
 	switch im.target.Kind {
 	case InspectorPod:
 		return []string{"Info", "Containers", "Logs", "Events", "YAML"}
-	default:
+	case InspectorNode, InspectorWorkload:
 		return []string{"Info", "Pods", "Events", "YAML"}
+	case InspectorPVC, InspectorPV, InspectorService, InspectorIngress:
+		return []string{"Info", "Events", "YAML"}
+	default: // InspectorEvent, InspectorDevice
+		return []string{"Info", "YAML"}
 	}
 }
 
@@ -111,7 +121,7 @@ func (im *InspectorModal) isYAMLTab() bool {
 }
 
 func (im *InspectorModal) isEventsTab() bool {
-	return im.tabIdx == len(im.tabLabels())-2
+	return len(im.tabLabels()) >= 3 && im.tabIdx == len(im.tabLabels())-2
 }
 
 func (im *InspectorModal) isPodsTab() bool {
@@ -239,11 +249,34 @@ func (im *InspectorModal) HandleKey(msg tea.KeyPressMsg, snap *snapshot.Snapshot
 		if im.parent != nil {
 			im.target = *im.parent
 			im.parent = nil
-			im.tabIdx = 1 // return to parent [Pods] tab
+			if im.target.Kind == InspectorNode || im.target.Kind == InspectorWorkload {
+				im.tabIdx = 1 // return to parent [Pods] tab
+			} else {
+				im.tabIdx = 0 // return to parent [Info] tab (e.g. Event)
+			}
 			im.scrollLine = 0
 			return false, nil
 		}
 		return true, nil
+	case "g":
+		if im.target.Kind == InspectorEvent {
+			if ev, ok := findEvent(snap, im.target.Namespace, im.target.Name); ok {
+				if next, ok := inspectorTargetForEvent(ev); ok {
+					im.stopLogStream()
+					parentCopy := im.target
+					im.parent = &parentCopy
+					im.target = next
+					im.tabIdx = 0
+					im.scrollLine = 0
+					return false, nil
+				}
+			}
+		}
+	case "v":
+		if im.target.Kind == InspectorEvent {
+			im.switchTab(len(im.tabLabels())-1, snap)
+			return false, nil
+		}
 	case "x":
 		im.expanded = !im.expanded
 		return false, nil
@@ -409,6 +442,8 @@ func (im *InspectorModal) KeyHints() []bt.KeyHint {
 		hints = append(hints, bt.KeyHint{Key: "↵", Label: "inspect pod"})
 	case im.target.Kind == InspectorPod && im.tabIdx == 1:
 		hints = append(hints, bt.KeyHint{Key: "↵", Label: "logs"})
+	case im.target.Kind == InspectorEvent:
+		hints = append(hints, bt.KeyHint{Key: "g", Label: "jump object"}, bt.KeyHint{Key: "v", Label: "yaml"})
 	default:
 		hints = append(hints, bt.KeyHint{Key: "↑/↓", Label: "scroll"})
 	}
@@ -448,6 +483,22 @@ func (im *InspectorModal) View(theme bt.Theme, screenW, screenH int, snap *snaps
 		title = "Node: " + im.target.Name
 	case InspectorWorkload:
 		title = fmt.Sprintf("%s: %s/%s", im.target.WorkloadKind, im.target.Namespace, im.target.Name)
+	case InspectorPVC:
+		title = fmt.Sprintf("PVC: %s/%s", im.target.Namespace, im.target.Name)
+	case InspectorPV:
+		title = "PV: " + im.target.Name
+	case InspectorService:
+		title = fmt.Sprintf("Service: %s/%s", im.target.Namespace, im.target.Name)
+	case InspectorIngress:
+		title = fmt.Sprintf("Ingress: %s/%s", im.target.Namespace, im.target.Name)
+	case InspectorEvent:
+		title = fmt.Sprintf("Event: %s/%s", emptyDash(im.target.Namespace), im.target.Name)
+	case InspectorDevice:
+		if im.target.Namespace != "" {
+			title = fmt.Sprintf("%s: %s/%s", emptyDash(im.target.WorkloadKind), im.target.Namespace, im.target.Name)
+		} else {
+			title = fmt.Sprintf("%s: %s", emptyDash(im.target.WorkloadKind), im.target.Name)
+		}
 	default:
 		title = fmt.Sprintf("Pod: %s/%s", im.target.Namespace, im.target.Name)
 	}
@@ -464,6 +515,18 @@ func (im *InspectorModal) View(theme bt.Theme, screenW, screenH int, snap *snaps
 		body = im.renderNodeBody(theme, snap, innerW, bodyH)
 	case InspectorWorkload:
 		body = im.renderWorkloadBody(theme, snap, innerW, bodyH)
+	case InspectorPVC:
+		body = im.renderPVCBody(theme, snap, innerW, bodyH)
+	case InspectorPV:
+		body = im.renderPVBody(theme, snap, innerW, bodyH)
+	case InspectorService:
+		body = im.renderServiceBody(theme, snap, innerW, bodyH)
+	case InspectorIngress:
+		body = im.renderIngressBody(theme, snap, innerW, bodyH)
+	case InspectorEvent:
+		body = im.renderEventBody(theme, snap, innerW, bodyH)
+	case InspectorDevice:
+		body = im.renderDeviceBody(theme, snap, innerW, bodyH)
 	default:
 		body = im.renderPodBody(theme, snap, innerW, bodyH)
 	}
@@ -1014,4 +1077,305 @@ func emptyDash(s string) string {
 		return "—"
 	}
 	return s
+}
+
+func (im *InspectorModal) renderPVCBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {
+	pvc, ok := findPVC(snap, im.target.Namespace, im.target.Name)
+	if !ok {
+		return " " + theme.StyleFG(theme.Muted).Render("PVC no longer present in snapshot.")
+	}
+	switch im.tabIdx {
+	case 0:
+		lines := []string{
+			fmt.Sprintf(" %s  %s/%s · Age: %s",
+				theme.StyleFG(theme.OK).Bold(true).Render("● "+pvc.Status), pvc.Namespace, pvc.Name, emptyDash(pvc.Age)),
+			"",
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Capacity")), format.Bytes(pvc.CapacityBytes)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "StorageClass")), emptyDash(pvc.StorageClass)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Volume")), emptyDash(pvc.VolumeName)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "AccessModes")), emptyDash(strings.Join(pvc.AccessModes, ", "))),
+		}
+		if pvc.HasUsage {
+			lines = append(lines, fmt.Sprintf(" %s %s used / %s avail (%.1f%%)",
+				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Usage")),
+				format.Bytes(pvc.UsedBytes), format.Bytes(pvc.AvailableBytes), pvc.FillPct))
+		}
+		if pvc.HasInodes {
+			lines = append(lines, fmt.Sprintf(" %s %d / %d (%.1f%%)",
+				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Inodes")),
+				pvc.InodesUsed, pvc.InodesTotal, pvc.InodesUsedPct))
+		}
+		return sliceScroll(lines, im.scrollLine, bodyH)
+	case 1:
+		return im.renderScopedEvents(theme, snap, "PersistentVolumeClaim", pvc.Namespace, pvc.Name, innerW, bodyH)
+	case 2:
+		return im.renderObjectYAML(theme, "PersistentVolumeClaim", pvc.Namespace, pvc.Name, func() string {
+			return fmt.Sprintf("apiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: %s\n  namespace: %s\nspec:\n  storageClassName: %s\n  volumeName: %s\nstatus:\n  phase: %s\n",
+				pvc.Name, pvc.Namespace, emptyDash(pvc.StorageClass), emptyDash(pvc.VolumeName), pvc.Status)
+		}, innerW, bodyH)
+	}
+	return ""
+}
+
+func (im *InspectorModal) renderPVBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {
+	pv, ok := findPV(snap, im.target.Name)
+	if !ok {
+		return " " + theme.StyleFG(theme.Muted).Render("PersistentVolume no longer present in snapshot.")
+	}
+	switch im.tabIdx {
+	case 0:
+		lines := []string{
+			fmt.Sprintf(" %s  %s · Age: %s",
+				theme.StyleFG(theme.OK).Bold(true).Render("● "+pv.Status), pv.Name, emptyDash(pv.Age)),
+			"",
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Capacity")), format.Bytes(pv.CapacityBytes)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "StorageClass")), emptyDash(pv.StorageClass)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "ReclaimPolicy")), emptyDash(pv.ReclaimPolicy)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "AccessModes")), emptyDash(strings.Join(pv.AccessModes, ", "))),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "ClaimRef")), emptyDash(pv.ClaimRef)),
+		}
+		return sliceScroll(lines, im.scrollLine, bodyH)
+	case 1:
+		return im.renderScopedEvents(theme, snap, "PersistentVolume", "", pv.Name, innerW, bodyH)
+	case 2:
+		return im.renderObjectYAML(theme, "PersistentVolume", "", pv.Name, func() string {
+			return fmt.Sprintf("apiVersion: v1\nkind: PersistentVolume\nmetadata:\n  name: %s\nspec:\n  storageClassName: %s\n  persistentVolumeReclaimPolicy: %s\nstatus:\n  phase: %s\n",
+				pv.Name, emptyDash(pv.StorageClass), emptyDash(pv.ReclaimPolicy), pv.Status)
+		}, innerW, bodyH)
+	}
+	return ""
+}
+
+func (im *InspectorModal) renderServiceBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {
+	svc, ok := findService(snap, im.target.Namespace, im.target.Name)
+	if !ok {
+		return " " + theme.StyleFG(theme.Muted).Render("Service no longer present in snapshot.")
+	}
+	switch im.tabIdx {
+	case 0:
+		epLine := fmt.Sprintf("%d ready / %d total", svc.ReadyEndpoints, svc.TotalEndpoints)
+		if svc.Selectorless {
+			epLine = "selectorless (external / manual endpoints)"
+		} else if svc.HasEndpointAlert {
+			epLine = theme.StyleFG(theme.Warn).Bold(true).Render("▲ 0 ready endpoints (service unreachable)")
+		}
+		lines := []string{
+			fmt.Sprintf(" %s  %s/%s · Type: %s · Age: %s",
+				theme.StyleFG(theme.Accent).Bold(true).Render("●"), svc.Namespace, svc.Name, svc.Type, emptyDash(svc.Age)),
+			"",
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "ClusterIP")), emptyDash(svc.ClusterIP)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "ExternalIP")), emptyDash(svc.ExternalIP)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Ports")), emptyDash(svc.Ports)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Endpoints")), epLine),
+		}
+		return sliceScroll(lines, im.scrollLine, bodyH)
+	case 1:
+		return im.renderScopedEvents(theme, snap, "Service", svc.Namespace, svc.Name, innerW, bodyH)
+	case 2:
+		return im.renderObjectYAML(theme, "Service", svc.Namespace, svc.Name, func() string {
+			return fmt.Sprintf("apiVersion: v1\nkind: Service\nmetadata:\n  name: %s\n  namespace: %s\nspec:\n  type: %s\n  clusterIP: %s\n",
+				svc.Name, svc.Namespace, svc.Type, emptyDash(svc.ClusterIP))
+		}, innerW, bodyH)
+	}
+	return ""
+}
+
+func (im *InspectorModal) renderIngressBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {
+	ing, ok := findIngress(snap, im.target.Namespace, im.target.Name)
+	if !ok {
+		return " " + theme.StyleFG(theme.Muted).Render("Ingress no longer present in snapshot.")
+	}
+	switch im.tabIdx {
+	case 0:
+		lines := []string{
+			fmt.Sprintf(" %s  %s/%s · Class: %s · Age: %s",
+				theme.StyleFG(theme.Accent).Bold(true).Render("●"), ing.Namespace, ing.Name, emptyDash(ing.ClassName), emptyDash(ing.Age)),
+			"",
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Hosts")), emptyDash(strings.Join(ing.Hosts, ", "))),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Address")), emptyDash(ing.Address)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Ports")), emptyDash(ing.Ports)),
+		}
+		return sliceScroll(lines, im.scrollLine, bodyH)
+	case 1:
+		return im.renderScopedEvents(theme, snap, "Ingress", ing.Namespace, ing.Name, innerW, bodyH)
+	case 2:
+		return im.renderObjectYAML(theme, "Ingress", ing.Namespace, ing.Name, func() string {
+			return fmt.Sprintf("apiVersion: networking.k8s.io/v1\nkind: Ingress\nmetadata:\n  name: %s\n  namespace: %s\nspec:\n  ingressClassName: %s\n",
+				ing.Name, ing.Namespace, emptyDash(ing.ClassName))
+		}, innerW, bodyH)
+	}
+	return ""
+}
+
+func (im *InspectorModal) renderEventBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {
+	ev, ok := findEvent(snap, im.target.Namespace, im.target.Name)
+	if !ok {
+		return " " + theme.StyleFG(theme.Muted).Render("Event no longer present in snapshot.")
+	}
+	switch im.tabIdx {
+	case 0:
+		badge := theme.StyleFG(theme.OK).Bold(true).Render("● Normal")
+		if strings.EqualFold(ev.Type, "Warning") {
+			badge = theme.StyleFG(theme.Warn).Bold(true).Render("▲ Warning")
+		}
+		obj := fmt.Sprintf("%s/%s", emptyDash(ev.InvolvedKind), emptyDash(ev.InvolvedName))
+		if ev.InvolvedNamespace != "" {
+			obj = fmt.Sprintf("%s %s/%s", ev.InvolvedKind, ev.InvolvedNamespace, ev.InvolvedName)
+		}
+		jumpHint := theme.StyleFG(theme.Subtle).Render("(press g to inspect involved resource)")
+		if _, canJump := inspectorTargetForEvent(ev); !canJump {
+			jumpHint = ""
+		}
+		lines := []string{
+			fmt.Sprintf(" %s · Reason: %s · Count: %d", badge, theme.StyleFG(theme.Text).Bold(true).Render(ev.Reason), max(1, ev.Count)),
+			"",
+			fmt.Sprintf(" %s %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Object")), obj, jumpHint),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Namespace")), emptyDash(ev.Namespace)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Source")), emptyDash(ev.Source)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Last Seen")), format.Uptime(ev.LastSeen)),
+			"",
+			" " + theme.StyleFG(theme.Muted).Bold(true).Render("Message:"),
+			" " + theme.StyleFG(theme.Text).Render(ev.Message),
+		}
+		return sliceScroll(lines, im.scrollLine, bodyH)
+	case 1:
+		return im.renderObjectYAML(theme, "Event", ev.Namespace, ev.Name, func() string {
+			return fmt.Sprintf("apiVersion: v1\nkind: Event\nmetadata:\n  name: %s\n  namespace: %s\ntype: %s\nreason: %s\ncount: %d\ninvolvedObject:\n  kind: %s\n  namespace: %s\n  name: %s\nmessage: %q\n",
+				ev.Name, emptyDash(ev.Namespace), ev.Type, ev.Reason, max(1, ev.Count), ev.InvolvedKind, ev.InvolvedNamespace, ev.InvolvedName, ev.Message)
+		}, innerW, bodyH)
+	}
+	return ""
+}
+
+func (im *InspectorModal) renderDeviceBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {
+	kind := im.target.WorkloadKind
+	if kind == "" {
+		kind = "ResourceSlice"
+	}
+	switch im.tabIdx {
+	case 0:
+		if kind == "ResourceSlice" {
+			pool, ok := findDevicePool(snap, im.target.Name)
+			if !ok {
+				return " " + theme.StyleFG(theme.Muted).Render("ResourceSlice no longer present in snapshot.")
+			}
+			lines := []string{
+				fmt.Sprintf(" %s  %s · Source: %s · Age: %s",
+					theme.StyleFG(theme.Accent).Bold(true).Render("●"), pool.Name, emptyDash(pool.Source), emptyDash(pool.Age)),
+				"",
+				fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Driver/Res")), emptyDash(pool.Resource)),
+				fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Node")), emptyDash(pool.NodeName)),
+				fmt.Sprintf(" %s %s (gen %d)", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Pool")), emptyDash(pool.Pool), pool.Generation),
+				fmt.Sprintf(" %s %d / %d (tainted: %d)", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Allocated")), pool.Allocated, pool.Total, pool.Tainted),
+				fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Devices")), emptyDash(strings.Join(pool.Devices, ", "))),
+			}
+			return sliceScroll(lines, im.scrollLine, bodyH)
+		}
+		cons, ok := findDeviceConsumer(snap, im.target.Namespace, im.target.Name)
+		if !ok {
+			return " " + theme.StyleFG(theme.Muted).Render("ResourceClaim no longer present in snapshot.")
+		}
+		lines := []string{
+			fmt.Sprintf(" %s  %s/%s · Status: %s · Age: %s",
+				theme.StyleFG(theme.Accent).Bold(true).Render("●"), cons.Namespace, cons.Name, emptyDash(cons.Status), emptyDash(cons.Age)),
+			"",
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Type / Source")), cons.Type+" / "+cons.Source),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "DeviceClass")), emptyDash(cons.ResourceClass)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Driver")), emptyDash(cons.Driver)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Pod / Cons")), emptyDash(strings.Join(cons.Consumers, ", "))),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Node")), emptyDash(cons.NodeName)),
+			fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-14s", "Devices")), emptyDash(cons.Devices)),
+		}
+		return sliceScroll(lines, im.scrollLine, bodyH)
+	case 1:
+		return im.renderObjectYAML(theme, kind, im.target.Namespace, im.target.Name, func() string {
+			return fmt.Sprintf("apiVersion: resource.k8s.io/v1\nkind: %s\nmetadata:\n  name: %s\n  namespace: %s\n",
+				kind, im.target.Name, emptyDash(im.target.Namespace))
+		}, innerW, bodyH)
+	}
+	return ""
+}
+
+func findPVC(snap *snapshot.Snapshot, ns, name string) (snapshot.PVCData, bool) {
+	if snap == nil || snap.Storage == nil {
+		return snapshot.PVCData{}, false
+	}
+	for _, item := range snap.Storage.PVCs {
+		if item.Namespace == ns && item.Name == name {
+			return item, true
+		}
+	}
+	return snapshot.PVCData{}, false
+}
+
+func findPV(snap *snapshot.Snapshot, name string) (snapshot.PVData, bool) {
+	if snap == nil || snap.Storage == nil {
+		return snapshot.PVData{}, false
+	}
+	for _, item := range snap.Storage.PVs {
+		if item.Name == name {
+			return item, true
+		}
+	}
+	return snapshot.PVData{}, false
+}
+
+func findService(snap *snapshot.Snapshot, ns, name string) (snapshot.ServiceData, bool) {
+	if snap == nil || snap.Network == nil {
+		return snapshot.ServiceData{}, false
+	}
+	for _, item := range snap.Network.Services {
+		if item.Namespace == ns && item.Name == name {
+			return item, true
+		}
+	}
+	return snapshot.ServiceData{}, false
+}
+
+func findIngress(snap *snapshot.Snapshot, ns, name string) (snapshot.IngressData, bool) {
+	if snap == nil || snap.Network == nil {
+		return snapshot.IngressData{}, false
+	}
+	for _, item := range snap.Network.Ingresses {
+		if item.Namespace == ns && item.Name == name {
+			return item, true
+		}
+	}
+	return snapshot.IngressData{}, false
+}
+
+func findEvent(snap *snapshot.Snapshot, ns, name string) (snapshot.EventData, bool) {
+	if snap == nil || snap.Events == nil {
+		return snapshot.EventData{}, false
+	}
+	for _, item := range snap.Events.Items {
+		if item.Name == name && (ns == "" || item.Namespace == ns) {
+			return item, true
+		}
+	}
+	return snapshot.EventData{}, false
+}
+
+func findDevicePool(snap *snapshot.Snapshot, name string) (snapshot.DevicePoolData, bool) {
+	if snap == nil || snap.Devices == nil {
+		return snapshot.DevicePoolData{}, false
+	}
+	for _, item := range snap.Devices.Pools {
+		if item.Name == name {
+			return item, true
+		}
+	}
+	return snapshot.DevicePoolData{}, false
+}
+
+func findDeviceConsumer(snap *snapshot.Snapshot, ns, name string) (snapshot.DeviceConsumerData, bool) {
+	if snap == nil || snap.Devices == nil {
+		return snapshot.DeviceConsumerData{}, false
+	}
+	for _, item := range snap.Devices.Consumers {
+		if item.Name == name && (ns == "" || item.Namespace == ns) {
+			return item, true
+		}
+	}
+	return snapshot.DeviceConsumerData{}, false
 }

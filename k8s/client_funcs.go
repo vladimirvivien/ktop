@@ -8,6 +8,8 @@ import (
 	appsV1 "k8s.io/api/apps/v1"
 	batchV1 "k8s.io/api/batch/v1"
 	coreV1 "k8s.io/api/core/v1"
+	networkingV1 "k8s.io/api/networking/v1"
+	resourceV1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/labels"
 )
 
@@ -167,6 +169,96 @@ func (c *Controller) GetPVCList(ctx context.Context) ([]*coreV1.PersistentVolume
 		return nil, err
 	}
 	return items, nil
+}
+
+// GetPVC returns a deep copy of a PersistentVolumeClaim from the informer cache.
+func (c *Controller) GetPVC(ctx context.Context, namespace, name string) (*coreV1.PersistentVolumeClaim, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	item, err := c.pvcInformer.Lister().PersistentVolumeClaims(namespace).Get(name)
+	if err != nil {
+		return nil, err
+	}
+	return item.DeepCopy(), nil
+}
+
+// GetPV returns a deep copy of a PersistentVolume from the informer cache.
+func (c *Controller) GetPV(ctx context.Context, name string) (*coreV1.PersistentVolume, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	item, err := c.pvInformer.Lister().Get(name)
+	if err != nil {
+		return nil, err
+	}
+	return item.DeepCopy(), nil
+}
+
+// GetService returns a deep copy of a Service from the informer cache.
+func (c *Controller) GetService(ctx context.Context, namespace, name string) (*coreV1.Service, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	item, err := c.serviceInformer.Lister().Services(namespace).Get(name)
+	if err != nil {
+		return nil, err
+	}
+	return item.DeepCopy(), nil
+}
+
+// GetIngress returns a deep copy of an Ingress from the informer cache.
+func (c *Controller) GetIngress(ctx context.Context, namespace, name string) (*networkingV1.Ingress, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	item, err := c.ingressInformer.Lister().Ingresses(namespace).Get(name)
+	if err != nil {
+		return nil, err
+	}
+	return item.DeepCopy(), nil
+}
+
+// GetEvent returns a deep copy of an Event from the informer cache.
+func (c *Controller) GetEvent(ctx context.Context, namespace, name string) (*coreV1.Event, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	item, err := c.eventInformer.Lister().Events(namespace).Get(name)
+	if err != nil {
+		return nil, err
+	}
+	return item.DeepCopy(), nil
+}
+
+// GetResourceSlice returns a deep copy of a DRA ResourceSlice from the informer cache.
+func (c *Controller) GetResourceSlice(ctx context.Context, name string) (*resourceV1.ResourceSlice, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if c.resourceSliceInformer == nil {
+		return nil, context.Canceled
+	}
+	item, err := c.resourceSliceInformer.Lister().Get(name)
+	if err != nil {
+		return nil, err
+	}
+	return item.DeepCopy(), nil
+}
+
+// GetResourceClaim returns a deep copy of a DRA ResourceClaim from the informer cache.
+func (c *Controller) GetResourceClaim(ctx context.Context, namespace, name string) (*resourceV1.ResourceClaim, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	if c.resourceClaimInformer == nil {
+		return nil, context.Canceled
+	}
+	item, err := c.resourceClaimInformer.Lister().ResourceClaims(namespace).Get(name)
+	if err != nil {
+		return nil, err
+	}
+	return item.DeepCopy(), nil
 }
 
 // GetEventsForObject returns sorted events for the given involved object kind and name.

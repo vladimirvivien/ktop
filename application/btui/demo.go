@@ -372,6 +372,79 @@ func (g *DemoGenerator) NextSnapshot(now time.Time) *snapshot.Snapshot {
 				{Namespace: "prod", Name: "api-server-pdb", CurrentHealthy: 3, DesiredHealthy: 2, ExpectedPods: 3, DisruptionsAllowed: 1},
 			},
 		},
+		Storage: &snapshot.StorageData{
+			Summary: snapshot.StorageSummaryData{
+				PVCsBound:              3,
+				PVCsPending:            0,
+				PVCsTotal:              3,
+				PVsBound:               3,
+				PVsAvailable:           1,
+				PVsTotal:               4,
+				StorageClasses:         2,
+				HighFillCount:          1,
+				TotalCapacityBytes:     160 * 1024 * 1024 * 1024,
+				TotalUsedBytes:         98 * 1024 * 1024 * 1024,
+				DiskReadRateBytesPerS:  pt.DiskRdBps,
+				DiskWriteRateBytesPerS: pt.DiskWrBps,
+			},
+			PVCs: []snapshot.PVCData{
+				{Namespace: "data", Name: "redis-wal-0", Status: "Bound", StorageClass: "fast-ssd", VolumeName: "pv-fast-01", AccessModes: []string{"RWO"}, CapacityBytes: 50 * 1024 * 1024 * 1024, UsedBytes: 44 * 1024 * 1024 * 1024, AvailableBytes: 6 * 1024 * 1024 * 1024, FillPct: 88.4, InodesTotal: 3276800, InodesUsed: 842100, InodesUsedPct: 25.7, HasUsage: true, HasInodes: true, CreationTime: now.Add(-14 * 24 * time.Hour), Age: "14d"},
+				{Namespace: "ai", Name: "vllm-weights", Status: "Bound", StorageClass: "nvme-local", VolumeName: "pv-nvme-02", AccessModes: []string{"ROX"}, CapacityBytes: 100 * 1024 * 1024 * 1024, UsedBytes: 52 * 1024 * 1024 * 1024, AvailableBytes: 48 * 1024 * 1024 * 1024, FillPct: 52.0, InodesTotal: 6553600, InodesUsed: 18400, InodesUsedPct: 0.3, HasUsage: true, HasInodes: true, CreationTime: now.Add(-4 * 24 * time.Hour), Age: "4d"},
+				{Namespace: "prod", Name: "audit-logs", Status: "Bound", StorageClass: "standard", VolumeName: "pv-std-03", AccessModes: []string{"RWO"}, CapacityBytes: 10 * 1024 * 1024 * 1024, UsedBytes: 2 * 1024 * 1024 * 1024, AvailableBytes: 8 * 1024 * 1024 * 1024, FillPct: 20.0, HasUsage: true, CreationTime: now.Add(-7 * 24 * time.Hour), Age: "7d"},
+			},
+			PVs: []snapshot.PVData{
+				{Name: "pv-fast-01", Status: "Bound", CapacityBytes: 50 * 1024 * 1024 * 1024, AccessModes: []string{"RWO"}, ReclaimPolicy: "Retain", StorageClass: "fast-ssd", ClaimRef: "data/redis-wal-0", CreationTime: now.Add(-14 * 24 * time.Hour), Age: "14d"},
+				{Name: "pv-nvme-02", Status: "Bound", CapacityBytes: 100 * 1024 * 1024 * 1024, AccessModes: []string{"ROX"}, ReclaimPolicy: "Retain", StorageClass: "nvme-local", ClaimRef: "ai/vllm-weights", CreationTime: now.Add(-4 * 24 * time.Hour), Age: "4d"},
+				{Name: "pv-std-03", Status: "Bound", CapacityBytes: 10 * 1024 * 1024 * 1024, AccessModes: []string{"RWO"}, ReclaimPolicy: "Delete", StorageClass: "standard", ClaimRef: "prod/audit-logs", CreationTime: now.Add(-7 * 24 * time.Hour), Age: "7d"},
+				{Name: "pv-spare-04", Status: "Available", CapacityBytes: 20 * 1024 * 1024 * 1024, AccessModes: []string{"RWO"}, ReclaimPolicy: "Retain", StorageClass: "standard", CreationTime: now.Add(-20 * 24 * time.Hour), Age: "20d"},
+			},
+		},
+		Network: &snapshot.NetworkData{
+			Summary: snapshot.NetworkSummaryData{
+				ServicesTotal:          4,
+				ZeroEndpointServices:   1,
+				IngressesTotal:         2,
+				ClusterRxRateBytesPerS: pt.NetRxBps,
+				ClusterTxRateBytesPerS: pt.NetTxBps,
+				HasMetrics:             true,
+			},
+			Services: []snapshot.ServiceData{
+				{Namespace: "prod", Name: "api-server-svc", Type: "ClusterIP", ClusterIP: "10.96.10.14", Ports: "80/TCP,443/TCP", ReadyEndpoints: 3, TotalEndpoints: 3, HasEndpoints: true, CreationTime: now.Add(-14 * 24 * time.Hour), Age: "14d"},
+				{Namespace: "prod", Name: "web-frontend-svc", Type: "LoadBalancer", ClusterIP: "10.96.10.22", ExternalIP: "192.0.2.40", Ports: "443/TCP", ReadyEndpoints: 2, TotalEndpoints: 2, HasEndpoints: true, CreationTime: now.Add(-5 * 24 * time.Hour), Age: "5d"},
+				{Namespace: "payments", Name: "orphan-webhook-svc", Type: "ClusterIP", ClusterIP: "10.96.44.9", Ports: "8080/TCP", ReadyEndpoints: 0, TotalEndpoints: 0, HasEndpoints: true, HasEndpointAlert: true, CreationTime: now.Add(-38 * time.Minute), Age: "38m"},
+				{Namespace: "ai", Name: "vllm-headless", Type: "ClusterIP", ClusterIP: "None", Ports: "8000/TCP", ReadyEndpoints: 1, TotalEndpoints: 1, HasEndpoints: true, CreationTime: now.Add(-4 * 24 * time.Hour), Age: "4d"},
+			},
+			Ingresses: []snapshot.IngressData{
+				{Namespace: "prod", Name: "api-ingress", ClassName: "nginx", Hosts: []string{"api.example.internal"}, Address: "192.0.2.40", Ports: "80,443", CreationTime: now.Add(-14 * 24 * time.Hour), Age: "14d"},
+				{Namespace: "prod", Name: "web-ingress", ClassName: "nginx", Hosts: []string{"app.example.internal", "status.example.internal"}, Address: "192.0.2.40", Ports: "80,443", CreationTime: now.Add(-5 * 24 * time.Hour), Age: "5d"},
+			},
+		},
+		Devices: &snapshot.DevicesData{
+			Summary: snapshot.DevicesSummaryData{
+				AcceleratorsAllocated: 1,
+				AcceleratorsTotal:     4,
+				ExtendedAllocated:     1,
+				ExtendedTotal:         2,
+				DRASlices:             1,
+				DRADevicesTotal:       2,
+				DRADevicesAllocated:   1,
+				ClaimsBound:           1,
+				ClaimsTotal:           1,
+				AcceleratorPods:       1,
+				DeviceClasses:         1,
+				DRAAvailable:          true,
+			},
+			Pools: []snapshot.DevicePoolData{
+				{Name: "worker-gpu-1c-l4-slice", Source: "DRA", NodeName: "worker-gpu-1c", Resource: "gpu.nvidia.com", Pool: "worker-gpu-1c/l4", Generation: 1, Allocated: 1, Total: 2, Status: "Ready", Devices: []string{"gpu-0", "gpu-1"}, Age: "9d"},
+				{Name: "worker-gpu-1c", Source: "Extended", NodeName: "worker-gpu-1c", Resource: "nvidia.com/gpu", Pool: "extended", Allocated: 1, Total: 2, Status: "Ready", Age: "9d"},
+			},
+			Consumers: []snapshot.DeviceConsumerData{
+				{Namespace: "ai", Name: "gpu-l4-claim", Type: "ResourceClaim", Source: "DRA", ResourceClass: "nvidia-l4", Driver: "gpu.nvidia.com", PodName: "vllm-inference-0", Consumers: []string{"vllm-inference-0"}, NodeName: "worker-gpu-1c", Devices: "gpu-0", RequestedCount: 1, AllocatedCount: 1, Status: "Allocated", Age: "4d"},
+			},
+			DeviceClasses: []snapshot.DeviceClassData{
+				{Name: "nvidia-l4", ExtendedResourceName: "nvidia.com/gpu", SelectorCount: 1, Age: "14d"},
+			},
+		},
 	}
 }
 
