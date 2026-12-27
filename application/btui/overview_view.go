@@ -744,19 +744,15 @@ func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.S
 }
 
 func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
-	rxPeak := math.Max(series.PeakRx, p.gChartNetRx.Value())
-	txPeak := math.Max(series.PeakTx, p.gChartNetTx.Value())
 	chart := bt.RenderMirrorChart(theme, series.NetRx, series.NetTx, bt.MirrorChartOpts{
-		Width:            max(10, w-2),
-		Height:           max(2, h-2),
-		TopLabel:         "RX",
-		BottomLabel:      "TX",
-		TopColor:         theme.RxColor,
-		BottomColor:      theme.TxColor,
-		ShowCenterline:   true,
-		TopScaleLabel:    format.BytesRate(math.Max(rxPeak, 1024)),
-		BottomScaleLabel: format.BytesRate(math.Max(txPeak, 1024)),
-		MinScale:         1024,
+		Width:          max(10, w-2),
+		Height:         max(2, h-2),
+		TopLabel:       "RX",
+		BottomLabel:    "TX",
+		TopColor:       theme.RxColor,
+		BottomColor:    theme.TxColor,
+		ShowCenterline: true,
+		MinScale:       1024,
 	})
 	dropsRate := 0.0
 	errsRate := 0.0
@@ -776,19 +772,15 @@ func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.S
 
 func (p *OverviewPage) renderDiskPanel(theme bt.Theme, w, h int, snap *snapshot.Snapshot, series history.SeriesSet) string {
 	s := snap.Summary
-	rdPeak := math.Max(series.PeakRd, p.gChartDiskRd.Value())
-	wrPeak := math.Max(series.PeakWr, p.gChartDiskWr.Value())
 	chart := bt.RenderMirrorChart(theme, series.DiskRd, series.DiskWr, bt.MirrorChartOpts{
-		Width:            max(10, w-2),
-		Height:           max(2, h-2),
-		TopLabel:         "RD",
-		BottomLabel:      "WR",
-		TopColor:         theme.DiskRead,
-		BottomColor:      theme.DiskWrite,
-		ShowCenterline:   true,
-		TopScaleLabel:    format.BytesRate(math.Max(rdPeak, 1024)),
-		BottomScaleLabel: format.BytesRate(math.Max(wrPeak, 1024)),
-		MinScale:         1024,
+		Width:          max(10, w-2),
+		Height:         max(2, h-2),
+		TopLabel:       "RD",
+		BottomLabel:    "WR",
+		TopColor:       theme.DiskRead,
+		BottomColor:    theme.DiskWrite,
+		ShowCenterline: true,
+		MinScale:       1024,
 	})
 	footerRight := ""
 	if snap.Storage != nil && snap.Storage.Summary.HighFillCount > 0 {

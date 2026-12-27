@@ -224,9 +224,9 @@ func TestOverviewPage_TriageOrderAndLeadingEdgeSpring(t *testing.T) {
 		t.Fatalf("expected Hotspots LOAD/ISSUE '·' separators to align vertically, got byte offsets %v", dotCols)
 	}
 
-	// Verify Disk I/O renders non-zero read rate and explicit RD/WR scale labels.
+	// Verify Disk I/O renders non-zero read rate in the header without duplicate centerline numbers.
 	if !strings.Contains(view, "Disk I/O") || !strings.Contains(view, "RD ") || !strings.Contains(view, "WR ") {
-		t.Fatal("expected Disk I/O panel with RD/WR scale labels")
+		t.Fatal("expected Disk I/O panel with RD/WR axis labels")
 	}
 	if strings.Contains(view, "R 0B/s") {
 		t.Fatal("expected demo Disk I/O read rate to be non-zero")
