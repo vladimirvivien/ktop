@@ -22,6 +22,7 @@ type Options struct {
 	Theme          string
 	ColorMode      string
 	InitialPage    string
+	OverviewMode   string
 	Namespace      string
 	Prefill        time.Duration
 	Animations     bool
@@ -158,6 +159,7 @@ func (a *App) Run(ctx context.Context) error {
 		ThemePreset:    bt.ThemeName(a.opts.Theme),
 		ColorMode:      itheme.ColorMode(a.opts.ColorMode),
 		InitialPage:    a.opts.InitialPage,
+		OverviewMode:   a.opts.OverviewMode,
 		ClusterContext: clusterContext,
 		ClusterUser:    clusterUser,
 		Namespace:      a.opts.Namespace,

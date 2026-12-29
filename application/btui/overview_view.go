@@ -10,6 +10,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
+	"github.com/vladimirvivien/ktop/config"
 	"github.com/vladimirvivien/ktop/internal/format"
 	"github.com/vladimirvivien/ktop/internal/history"
 	"github.com/vladimirvivien/ktop/internal/snapshot"
@@ -65,12 +66,23 @@ type overviewLayout struct {
 	diskRect    Rect
 }
 
-// OverviewPage renders the [1] Overview Grafana/btop-style live Telemetry Wall:
-// Row 1: Cluster Summary (Health + Signals left | aligned Nodes/Pods/Workloads right)
-// Row 2: Kernel Pressure (PSI & CFS) | Hotspots DataTable (triage first, scrollable)
-// Row 3: CPU | Memory thermal braille area graphs (auto-Y + req reference line + spring leading edge)
-// Row 4: Network I/O | Disk I/O mirrored braille graphs (independent RX/TX & RD/WR scaling)
+type overviewMode uint8
+
+const (
+	overviewCharts overviewMode = iota
+	overviewTables
+)
+
+const (
+	ovTableNodes = 0
+	ovTablePods  = 1
+)
+
+// OverviewPage renders the [1] Overview workspace with two toggleable ('v') layouts:
+// - Telemetry Wall (charts): Cluster Summary, Kernel Pressure/Hotspots, CPU/Mem, Net/Disk braille graphs
+// - Classic Tabular (tables): Cluster Summary + stacked interactive Nodes and Pods tables
 type OverviewPage struct {
+	mode        overviewMode
 	windowIdx   int
 	nodeOverlay bool
 	autoScaleY  bool
@@ -79,6 +91,17 @@ type OverviewPage struct {
 	hotspots   []hotspotItem
 	hotspotIdx int
 	hasNetDisk bool
+
+	// Classic tabular overview state (shared TableModel builders with [2] Nodes & [3] Pods).
+	nodeTable     *bt.TableModel
+	podTable      *bt.TableModel
+	tableFocus    int
+	tableExpanded bool
+	persistCols   bool
+	namespace     string
+	lastSnap      *snapshot.Snapshot
+	lastTheme     bt.Theme
+	hasTheme      bool
 
 	lastClickTarget string
 	lastClickAt     time.Time
@@ -101,11 +124,26 @@ type OverviewPage struct {
 	gChartDiskWr bt.SmoothGauge
 }
 
-// NewOverviewPage constructs an initialized OverviewPage.
+// NewOverviewPage constructs an initialized OverviewPage in default charts mode.
 func NewOverviewPage() *OverviewPage {
+	return NewOverviewPageWithOptions("charts", false, nil, nil, "", true, "", true, false)
+}
+
+// NewOverviewPageWithOptions constructs an OverviewPage honoring CLI/config
+// overview mode, column visibility, and sort preferences.
+func NewOverviewPageWithOptions(mode string, showAll bool, nodeCols, podCols []string, nodeSortCol string, nodeSortAsc bool, podSortCol string, podSortAsc bool, persist bool) *OverviewPage {
+	m := overviewCharts
+	if strings.EqualFold(strings.TrimSpace(mode), "tables") || strings.EqualFold(strings.TrimSpace(mode), "classic") {
+		m = overviewTables
+	}
 	return &OverviewPage{
+		mode:         m,
 		focus:        focusHotspots,
 		autoScaleY:   true,
+		nodeTable:    newNodeTableModel(showAll, nodeCols, nodeSortCol, nodeSortAsc),
+		podTable:     newPodTableModel(showAll, podCols, podSortCol, podSortAsc),
+		tableFocus:   ovTableNodes,
+		persistCols:  persist,
 		gHealth:      bt.NewSmoothGauge(),
 		gNodes:       bt.NewSmoothGauge(),
 		gPods:        bt.NewSmoothGauge(),
@@ -127,9 +165,68 @@ func (p *OverviewPage) Title() string      { return "Overview" }
 func (p *OverviewPage) ShortTitle() string { return "Ovw" }
 func (p *OverviewPage) Key() string        { return "1" }
 
-func (p *OverviewPage) IsEditing() bool                                   { return false }
-func (p *OverviewPage) HandleEscape() bool                                { return false }
-func (p *OverviewPage) RenderOverlay(_ bt.Theme, _, _ int) string         { return "" }
+// SetNamespace scopes Pods displayed in tabular Overview mode to ns.
+func (p *OverviewPage) SetNamespace(ns string) {
+	p.namespace = ns
+	p.syncTables()
+}
+
+// Mode returns the active Overview display mode ("charts" or "tables").
+func (p *OverviewPage) Mode() string {
+	if p.mode == overviewTables {
+		return "tables"
+	}
+	return "charts"
+}
+
+func (p *OverviewPage) activeOverviewTable() *bt.TableModel {
+	if p.tableFocus == ovTablePods {
+		return p.podTable
+	}
+	return p.nodeTable
+}
+
+func (p *OverviewPage) IsEditing() bool {
+	if p.mode == overviewTables {
+		return p.activeOverviewTable().IsEditing()
+	}
+	return false
+}
+
+func (p *OverviewPage) HandleEscape() bool {
+	if p.mode != overviewTables {
+		return false
+	}
+	tm := p.activeOverviewTable()
+	if tm.IsEditing() {
+		tm.HandleKey(tea.KeyPressMsg{Code: tea.KeyEsc})
+		return true
+	}
+	if tm.FilterQuery() != "" {
+		tm.SetFilter("")
+		return true
+	}
+	if p.tableExpanded {
+		p.tableExpanded = false
+		return true
+	}
+	return false
+}
+
+func (p *OverviewPage) RenderOverlay(theme bt.Theme, w, h int) string {
+	if p.mode != overviewTables {
+		return ""
+	}
+	tm := p.activeOverviewTable()
+	if tm.IsPickerOpen() {
+		title := "Nodes"
+		if p.tableFocus == ovTablePods {
+			title = "Pods"
+		}
+		return tm.RenderColumnPicker(theme, title, w, h)
+	}
+	return ""
+}
 
 func (p *OverviewPage) allGauges() []*bt.SmoothGauge {
 	return []*bt.SmoothGauge{
@@ -144,6 +241,7 @@ func (p *OverviewPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, 
 	if snap == nil {
 		return
 	}
+	p.lastSnap = snap
 	s := snap.Summary
 	p.hasNetDisk = strings.EqualFold(snap.Cluster.MetricsSource, "prometheus") ||
 		s.NetworkRxRateBytesPerS > 0 || s.NetworkTxRateBytesPerS > 0 ||
@@ -188,6 +286,19 @@ func (p *OverviewPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, 
 	if p.hotspotIdx >= len(p.hotspots) {
 		p.hotspotIdx = len(p.hotspots) - 1
 	}
+	p.syncTables()
+}
+
+func (p *OverviewPage) syncTables() {
+	if p.lastSnap == nil {
+		return
+	}
+	theme := p.lastTheme
+	if !p.hasTheme {
+		theme = bt.ResolveTheme(bt.ThemeDark, true)
+	}
+	populateNodeTable(p.nodeTable, p.lastSnap, theme)
+	populatePodTable(p.podTable, p.lastSnap, p.namespace, theme)
 }
 
 func (p *OverviewPage) HasActiveAnimations() bool {
@@ -216,6 +327,21 @@ func (p *OverviewPage) SnapAnimations() {
 }
 
 func (p *OverviewPage) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	if !p.IsEditing() && (msg.String() == "v" || msg.String() == "V") {
+		if p.mode == overviewCharts {
+			p.mode = overviewTables
+			p.syncTables()
+		} else {
+			p.mode = overviewCharts
+			p.tableExpanded = false
+		}
+		return true, nil
+	}
+
+	if p.mode == overviewTables {
+		return p.handleTableModeKey(msg)
+	}
+
 	switch msg.String() {
 	case "tab":
 		p.focus = (p.focus + 1) % overviewFocusCount
@@ -253,6 +379,93 @@ func (p *OverviewPage) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	return false, nil
 }
 
+func (p *OverviewPage) handleTableModeKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
+	tm := p.activeOverviewTable()
+	if !tm.IsEditing() {
+		switch msg.String() {
+		case "tab", "shift+tab":
+			p.tableExpanded = false
+			if p.tableFocus == ovTableNodes {
+				p.tableFocus = ovTablePods
+			} else {
+				p.tableFocus = ovTableNodes
+			}
+			return true, nil
+		}
+	}
+
+	prevSort, prevAsc := tm.SortState()
+	handled, action := tm.HandleKey(msg)
+	if !handled {
+		return false, nil
+	}
+	newSort, newAsc := tm.SortState()
+	if newSort != prevSort || newAsc != prevAsc {
+		p.syncTables()
+	}
+	return true, p.handleTableModeAction(action)
+}
+
+func (p *OverviewPage) handleTableModeAction(action bt.TableAction) tea.Cmd {
+	tm := p.activeOverviewTable()
+	switch action {
+	case bt.TableActionExpand:
+		p.tableExpanded = !p.tableExpanded
+	case bt.TableActionSelect:
+		item, ok := tm.Selected()
+		if !ok {
+			return nil
+		}
+		if p.tableFocus == ovTableNodes {
+			return func() tea.Msg {
+				return OpenInspectorMsg{Target: InspectorTarget{Kind: InspectorNode, Name: item.Key}}
+			}
+		}
+		ns, name, _ := strings.Cut(item.Key, "/")
+		return func() tea.Msg {
+			return OpenInspectorMsg{Target: InspectorTarget{Kind: InspectorPod, Namespace: ns, Name: name}}
+		}
+	case bt.TableActionYank:
+		if item, ok := tm.Selected(); ok {
+			val := item.CopyText
+			if val == "" {
+				val = item.Key
+			}
+			prefix := "node/"
+			if p.tableFocus == ovTablePods {
+				prefix = "pod/"
+			}
+			return copyAndToastCmd(prefix+val, val)
+		}
+	case bt.TableActionColumnsChanged:
+		if p.persistCols {
+			if p.tableFocus == ovTableNodes {
+				_ = config.SaveOverviewColumns(tm.VisibleColumnIDs(), nil)
+			} else {
+				_ = config.SaveOverviewColumns(nil, tm.VisibleColumnIDs())
+			}
+		}
+	}
+	return nil
+}
+
+func (p *OverviewPage) tableModeRects(bodyW, bodyH int) (summaryH int, nodesRect, podsRect Rect) {
+	if p.tableExpanded {
+		if p.tableFocus == ovTableNodes {
+			return 0, Rect{0, 0, bodyW, bodyH}, Rect{}
+		}
+		return 0, Rect{}, Rect{0, 0, bodyW, bodyH}
+	}
+	summaryH = 5
+	if bodyH < 16 {
+		summaryH = 4
+	}
+	remH := max(6, bodyH-summaryH)
+	nodesH := clampInt(remH*38/100, 4, max(4, remH-4))
+	podsH := max(3, remH-nodesH)
+	return summaryH, Rect{0, summaryH, bodyW, nodesH}, Rect{0, summaryH + nodesH, bodyW, podsH}
+}
+
 func (p *OverviewPage) hotspotScrollStart(maxRows int) int {
 	if maxRows <= 0 || p.hotspotIdx < maxRows {
 		return 0
@@ -261,6 +474,21 @@ func (p *OverviewPage) hotspotScrollStart(maxRows int) int {
 }
 
 func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
+	if p.mode == overviewTables {
+		_, nRect, pRect := p.tableModeRects(bodyW, bodyH)
+		if nRect.Contains(x, y) {
+			p.tableFocus = ovTableNodes
+			act := p.nodeTable.HandleMouseClick(y-nRect.Y-1, max(3, nRect.H-2), false)
+			return p.handleTableModeAction(act)
+		}
+		if pRect.Contains(x, y) {
+			p.tableFocus = ovTablePods
+			act := p.podTable.HandleMouseClick(y-pRect.Y-1, max(3, pRect.H-2), false)
+			return p.handleTableModeAction(act)
+		}
+		return nil
+	}
+
 	lay := p.computeLayout(bodyW, bodyH)
 
 	switch {
@@ -301,6 +529,18 @@ func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
 }
 
 func (p *OverviewPage) HandleMouseWheel(x, y, bodyW, bodyH int, up bool) tea.Cmd {
+	if p.mode == overviewTables {
+		_, nRect, pRect := p.tableModeRects(bodyW, bodyH)
+		if nRect.Contains(x, y) {
+			p.tableFocus = ovTableNodes
+			p.nodeTable.HandleMouseWheel(up)
+		} else if pRect.Contains(x, y) {
+			p.tableFocus = ovTablePods
+			p.podTable.HandleMouseWheel(up)
+		}
+		return nil
+	}
+
 	lay := p.computeLayout(bodyW, bodyH)
 	if lay.hotRect.Contains(x, y) && len(p.hotspots) > 0 {
 		p.focus = focusHotspots
@@ -332,11 +572,34 @@ func (p *OverviewPage) openSelectedHotspot() tea.Cmd {
 }
 
 func (p *OverviewPage) KeyHints() []bt.KeyHint {
+	if p.mode == overviewTables {
+		tm := p.activeOverviewTable()
+		if tm.IsEditing() && !tm.IsPickerOpen() {
+			return []bt.KeyHint{
+				{Key: "type", Label: "filter"},
+				{Key: "↵", Label: "apply"},
+				{Key: "esc", Label: "clear"},
+			}
+		}
+		expLbl := "expand"
+		if p.tableExpanded {
+			expLbl = "restore"
+		}
+		return []bt.KeyHint{
+			{Key: "v", Label: "charts"},
+			{Key: "tab", Label: "pane"},
+			{Key: "/", Label: "filter"},
+			{Key: "=", Label: "cols"},
+			{Key: "x", Label: expLbl},
+			{Key: "↵", Label: "inspect"},
+		}
+	}
 	scaleLbl := "100%Y"
 	if p.autoScaleY {
 		scaleLbl = "autoY"
 	}
 	return []bt.KeyHint{
+		{Key: "v", Label: "tables"},
 		{Key: "tab", Label: "focus"},
 		{Key: "t", Label: overviewTimeWindows[p.windowIdx].label},
 		{Key: "y", Label: scaleLbl},
@@ -395,6 +658,16 @@ func (p *OverviewPage) computeLayout(w, availH int) overviewLayout {
 }
 
 func (p *OverviewPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, hist *history.Store) string {
+	if !p.hasTheme || p.lastTheme.Name != theme.Name || p.lastTheme.Monochrome != theme.Monochrome {
+		p.lastTheme = theme
+		p.hasTheme = true
+		p.syncTables()
+	}
+
+	if p.mode == overviewTables {
+		return p.renderTableModeView(theme, w, h, snap)
+	}
+
 	win := overviewTimeWindows[p.windowIdx]
 	var series history.SeriesSet
 	if hist != nil {
@@ -432,6 +705,54 @@ func (p *OverviewPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, h
 	}
 
 	return strings.Join(rows, "\n")
+}
+
+func (p *OverviewPage) renderTableModeView(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
+	renderTbl := func(tm *bt.TableModel, baseTitle, emptyText string, focused bool, rw, rh int) string {
+		vis, tot := tm.Count()
+		title := fmt.Sprintf("%s (%d)", baseTitle, vis)
+		if vis != tot {
+			title = fmt.Sprintf("%s (%d/%d)", baseTitle, vis, tot)
+		}
+		if tm.FilterQuery() != "" {
+			title += fmt.Sprintf(" [/%s]", tm.FilterQuery())
+		}
+		if p.tableExpanded && focused {
+			title += " [EXPANDED]"
+		}
+		sortCol, sortAsc := tm.SortState()
+		arrow := "▲"
+		if !sortAsc {
+			arrow = "▼"
+		}
+		footerLeft := "v charts · tab pane · / filter · = cols · y copy · x expand · ↵ inspect"
+		if tm.IsEditing() && !tm.IsPickerOpen() {
+			footerLeft = "filter: /" + tm.FilterQuery() + "█  (↵ apply · esc clear)"
+		}
+		body := tm.View(theme, max(16, rw-2), max(2, rh-2), focused, false, emptyText)
+		return bt.RenderPanel(theme, bt.PanelOpts{
+			Title:       title,
+			RightTitle:  fmt.Sprintf("sort %s %s", sortCol, arrow),
+			FooterLeft:  footerLeft,
+			FooterRight: fmt.Sprintf("%d/%d", vis, tot),
+			Width:       rw,
+			Height:      rh,
+			Focused:     focused,
+		}, body)
+	}
+
+	summaryH, nRect, pRect := p.tableModeRects(w, h)
+	if p.tableExpanded {
+		if p.tableFocus == ovTableNodes {
+			return renderTbl(p.nodeTable, "Nodes", "No nodes found", true, nRect.W, nRect.H)
+		}
+		return renderTbl(p.podTable, "Pods", "No pods found", true, pRect.W, pRect.H)
+	}
+
+	summary := p.renderSummaryPanel(theme, w, summaryH, snap)
+	nodesPane := renderTbl(p.nodeTable, "Nodes", "No nodes found", p.tableFocus == ovTableNodes, nRect.W, nRect.H)
+	podsPane := renderTbl(p.podTable, "Pods", "No pods found", p.tableFocus == ovTablePods, pRect.W, pRect.H)
+	return summary + "\n" + nodesPane + "\n" + podsPane
 }
 
 func (p *OverviewPage) applySpringLeadingEdge(series history.SeriesSet) history.SeriesSet {

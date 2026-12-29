@@ -74,11 +74,12 @@ type ktopCmdOptions struct {
 	ksmEndpoint              string
 
 	// UI appearance configuration
-	theme     string
-	colorMode string
-	uiEngine  string
-	prefill   time.Duration
-	demoMode  bool
+	theme        string
+	colorMode    string
+	uiEngine     string
+	overviewMode string
+	prefill      time.Duration
+	demoMode     bool
 
 	// Logging configuration
 	logLevel  string
@@ -136,6 +137,7 @@ func NewKtopCmd() *cobra.Command {
 	cmd.Flags().StringVar(&o.colorMode, "color-mode", "auto", "Terminal color depth override (auto, truecolor, 256, 16, none)")
 	cmd.Flags().StringVar(&o.page, "page", "overview", "Initial TUI page to display (overview, workloads, storage, network, events, devices; v2 also supports nodes, pods)")
 	cmd.Flags().StringVar(&o.uiEngine, "ui", "v1", "TUI renderer engine: v1 (default) or v2")
+	cmd.Flags().StringVar(&o.overviewMode, "overview-mode", "charts", "Initial [1] Overview layout for --ui=v2: charts (default) or tables")
 	cmd.Flags().DurationVar(&o.prefill, "prefill", 0, "Collect telemetry history behind the startup splash before showing the TUI (e.g., 15s)")
 	cmd.Flags().BoolVar(&o.demoMode, "demo", false, "Run --ui=v2 with synthetic live telemetry (no cluster required)")
 
@@ -333,6 +335,9 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 		if !c.Flags().Changed("page") && appConfig.UI.DefaultPage != "" {
 			o.page = appConfig.UI.DefaultPage
 		}
+		if !c.Flags().Changed("overview-mode") && appConfig.UI.Overview.Mode != "" {
+			o.overviewMode = appConfig.UI.Overview.Mode
+		}
 		if !c.Flags().Changed("metrics-source") && appConfig.Metrics.Source != "" {
 			o.metricsSource = appConfig.Metrics.Source
 		}
@@ -395,6 +400,13 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 	}
 	o.page = normalizedPage
 
+	normalizedOverviewMode, err := config.NormalizeOverviewMode(o.overviewMode)
+	if err != nil {
+		slog.Error("invalid overview mode", "value", o.overviewMode, "error", err)
+		return WrapExitError(ExitInvalidFlags, err)
+	}
+	o.overviewMode = normalizedOverviewMode
+
 	if o.prefill < 0 {
 		return WrapExitError(ExitInvalidFlags, fmt.Errorf("invalid --prefill %v: must be >= 0", o.prefill))
 	}
@@ -422,6 +434,7 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			Theme:          o.theme,
 			ColorMode:      o.colorMode,
 			InitialPage:    o.page,
+			OverviewMode:   o.overviewMode,
 			Namespace:      "all",
 			Prefill:        o.prefill,
 			Animations:     animationsEnabled,
@@ -555,6 +568,7 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			Theme:          o.theme,
 			ColorMode:      o.colorMode,
 			InitialPage:    o.page,
+			OverviewMode:   o.overviewMode,
 			Namespace:      nsLabel,
 			Prefill:        o.prefill,
 			Animations:     animationsEnabled,

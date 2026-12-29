@@ -272,12 +272,10 @@ func (im *InspectorModal) HandleKey(msg tea.KeyPressMsg, snap *snapshot.Snapshot
 				}
 			}
 		}
-	case "v":
-		if im.target.Kind == InspectorEvent {
-			im.switchTab(len(im.tabLabels())-1, snap)
-			return false, nil
-		}
-	case "x":
+	case "v", "V":
+		im.switchTab(len(im.tabLabels())-1, snap)
+		return false, nil
+	case "x", "X":
 		im.expanded = !im.expanded
 		return false, nil
 	case "tab", "right", "l":
@@ -334,7 +332,7 @@ func (im *InspectorModal) HandleKey(msg tea.KeyPressMsg, snap *snapshot.Snapshot
 			// Enter on a Container row opens its live [Logs] tab directly.
 			im.switchTab(2, snap)
 		}
-	case "y":
+	case "y", "Y":
 		return false, copyAndToastCmd(im.target.Name, im.target.Name)
 	}
 	return false, nil

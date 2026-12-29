@@ -565,3 +565,113 @@ func TestStorageNetworkEventsDevices_AndGlobalOverlays(t *testing.T) {
 		t.Fatal("expected global namespace 'prod' to scope Pods table to prod only")
 	}
 }
+
+func TestOverviewTabularModeAndConsistencyAudit(t *testing.T) {
+	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	// Press 'v' on [1] Overview to switch from Telemetry Wall (charts) to Classic Tabular (tables).
+	m.Update(tea.KeyPressMsg{Text: "v"})
+	tabView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Cluster Summary", "Nodes (", "Pods (", "worker-us-1a", "api-server-"} {
+		if !strings.Contains(tabView, want) {
+			t.Fatalf("expected %q in tabular Overview mode", want)
+		}
+	}
+	if strings.Contains(tabView, "Kernel Pressure") {
+		t.Fatal("expected Telemetry Wall Kernel Pressure panel to hide in tabular Overview mode")
+	}
+
+	// Responsive geometry across 80x24, 120x35, 180x50, 240x70 in tabular Overview mode.
+	for _, sz := range [][2]int{{80, 24}, {120, 35}, {180, 50}, {240, 70}} {
+		m.Update(tea.WindowSizeMsg{Width: sz[0], Height: sz[1]})
+		lines := strings.Split(m.View().Content, "\n")
+		if len(lines) != sz[1] {
+			t.Fatalf("tabular overview %dx%d: got %d lines, want %d", sz[0], sz[1], len(lines), sz[1])
+		}
+		for i, line := range lines {
+			if w := lipgloss.Width(line); w != sz[0] {
+				t.Fatalf("tabular overview %dx%d line %d width = %d, want %d", sz[0], sz[1], i, w, sz[0])
+			}
+		}
+	}
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	// Tab switches focus from Nodes to Pods; 'x' expands Pods; Esc restores.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	m.Update(tea.KeyPressMsg{Text: "x"})
+	if !strings.Contains(ansi.Strip(m.View().Content), "[EXPANDED]") {
+		t.Fatal("expected 'x' to expand focused table in tabular Overview")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if strings.Contains(ansi.Strip(m.View().Content), "[EXPANDED]") {
+		t.Fatal("expected Esc to restore expanded table in tabular Overview")
+	}
+
+	// Enter opens Pod Inspector; 'v' inside Inspector jumps directly to YAML tab.
+	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if cmd == nil {
+		t.Fatal("expected Enter on focused Pods table in tabular Overview to open Pod Inspector")
+	}
+	m.Update(cmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorPod {
+		t.Fatalf("expected InspectorPod, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Text: "v"})
+	if !strings.Contains(ansi.Strip(m.View().Content), "kind: Pod") {
+		t.Fatal("expected 'v' inside InspectorModal to jump straight to YAML tab")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// Press 'v' again on Overview to return to Telemetry Wall charts.
+	m.Update(tea.KeyPressMsg{Text: "v"})
+	if !strings.Contains(ansi.Strip(m.View().Content), "Kernel Pressure") {
+		t.Fatal("expected 'v' to switch Overview back to Telemetry Wall charts")
+	}
+
+	// Lowercase 'a' on [3] Pods sorts by AGE without toggling animations; uppercase 'A' toggles animations.
+	m.Update(tea.KeyPressMsg{Text: "3"})
+	animBefore := m.animations
+	m.Update(tea.KeyPressMsg{Text: "a"})
+	if m.animations != animBefore {
+		t.Fatal("expected lowercase 'a' on Pods table to sort by AGE, not toggle animations")
+	}
+	if !strings.Contains(ansi.Strip(m.View().Content), "sort AGE") {
+		t.Fatal("expected lowercase 'a' on Pods table to activate AGE sort")
+	}
+	m.Update(tea.KeyPressMsg{Text: "A"})
+	if m.animations == animBefore {
+		t.Fatal("expected uppercase 'A' to toggle animations")
+	}
+
+	// F1 toggles Help overlay just like '?'.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF1})
+	if !m.helpOpen || !strings.Contains(ansi.Strip(m.View().Content), "ktop Help") {
+		t.Fatal("expected F1 to open Help modal")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyF1})
+	if m.helpOpen {
+		t.Fatal("expected second F1 to close Help modal")
+	}
+
+	// Double-ESC quit confirmation: first Esc shows toast, second Esc emits tea.Quit.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !m.pendingQuit || !strings.Contains(ansi.Strip(m.View().Content), "Press ESC again to quit") {
+		t.Fatal("expected first Esc with no escapable state to show quit confirmation toast")
+	}
+	_, quitCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if quitCmd == nil {
+		t.Fatal("expected second Esc within 2s to emit tea.Quit")
+	}
+
+	// Strict zero-color ANSI check under ColorModeNone / monochrome across all 8 tabs.
+	mono := newDemoRoot(t, bt.ThemeMonochrome, itheme.ColorModeNone)
+	mono.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+	for _, tabKey := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
+		mono.Update(tea.KeyPressMsg{Text: tabKey})
+		out := mono.View().Content
+		if strings.Contains(out, "\x1b[38;") || strings.Contains(out, "\x1b[48;") {
+			t.Fatalf("tab %s under ColorModeNone emitted RGB/256 ANSI color escapes", tabKey)
+		}
+	}
+}

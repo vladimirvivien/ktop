@@ -20,6 +20,7 @@ type RootConfig struct {
 	ThemePreset    bt.ThemeName
 	ColorMode      itheme.ColorMode
 	InitialPage    string
+	OverviewMode   string
 	ClusterContext string
 	ClusterUser    string
 	Namespace      string
@@ -89,6 +90,9 @@ type RootModel struct {
 	toast      bt.ToastOpts
 	toastShown bool
 
+	pendingQuit   bool
+	pendingQuitAt time.Time
+
 	mouseEnabled  bool
 	animating     bool
 	spinnerActive bool
@@ -111,6 +115,12 @@ func NewRootModel(cfg RootConfig) *RootModel {
 	}
 
 	persistCols := !cfg.DemoMode
+	overviewPage := NewOverviewPageWithOptions(
+		cfg.OverviewMode,
+		cfg.ShowAllColumns, cfg.NodeColumns, cfg.PodColumns,
+		cfg.NodeSortCol, cfg.NodeSortAsc, cfg.PodSortCol, cfg.PodSortAsc,
+		persistCols,
+	)
 	nodesPage := NewNodesPage(cfg.ShowAllColumns, cfg.NodeColumns, cfg.NodeSortCol, cfg.NodeSortAsc, persistCols)
 	podsPage := NewPodsPage(cfg.ShowAllColumns, cfg.PodColumns, cfg.PodSortCol, cfg.PodSortAsc, persistCols)
 	workloadsPage := NewWorkloadsPage()
@@ -120,7 +130,7 @@ func NewRootModel(cfg RootConfig) *RootModel {
 	devicesPage := NewDevicesPage()
 
 	pages := []PageModel{
-		NewOverviewPage(),
+		overviewPage,
 		nodesPage,
 		podsPage,
 		workloadsPage,
@@ -369,9 +379,13 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
+	if k != "esc" && m.pendingQuit {
+		m.pendingQuit = false
+	}
+
 	if m.helpOpen {
 		switch k {
-		case "esc", "?", "q":
+		case "esc", "?", "f1", "q":
 			m.helpOpen = false
 		}
 		return m, nil
@@ -418,7 +432,7 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	switch k {
 	case "q":
 		return m, tea.Quit
-	case "?":
+	case "?", "f1":
 		m.helpOpen = true
 		return m, nil
 	case "N":
@@ -427,7 +441,7 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 	case "T":
 		m.cycleTheme()
 		return m, nil
-	case "a":
+	case "A":
 		m.animations = !m.animations
 		if !m.animations {
 			m.snapAllAnimations()
@@ -451,10 +465,20 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if page := m.activePage(); page != nil && page.HandleEscape() {
 			return m, nil
 		}
-		if m.toastShown && !m.toast.Persistent {
+		if m.pendingQuit && time.Since(m.pendingQuitAt) < 2*time.Second {
+			return m, tea.Quit
+		}
+		if m.toastShown && !m.toast.Persistent && m.toast.Title != "Quit" {
 			m.toastShown = false
 			return m, nil
 		}
+		m.pendingQuit = true
+		m.pendingQuitAt = time.Now()
+		return m, m.showToast(bt.ToastOpts{
+			Level:   bt.ToastInfo,
+			Title:   "Quit",
+			Message: "Press ESC again to quit",
+		}, 2*time.Second)
 	}
 
 	// Numeric tab keys 1..9.

@@ -862,3 +862,23 @@ func TestParsePrefill(t *testing.T) {
 		t.Fatal("expected error for invalid prefill duration")
 	}
 }
+
+func TestNormalizeOverviewMode(t *testing.T) {
+	cases := map[string]string{
+		"":          "charts",
+		"charts":    "charts",
+		"telemetry": "charts",
+		"tables":    "tables",
+		"classic":   "tables",
+		"text":      "tables",
+	}
+	for in, want := range cases {
+		got, err := NormalizeOverviewMode(in)
+		if err != nil || got != want {
+			t.Fatalf("NormalizeOverviewMode(%q) = (%q, %v), want (%q, nil)", in, got, err, want)
+		}
+	}
+	if _, err := NormalizeOverviewMode("invalid"); err == nil {
+		t.Fatal("expected error for invalid overview mode")
+	}
+}

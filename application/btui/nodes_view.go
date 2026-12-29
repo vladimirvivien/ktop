@@ -31,8 +31,7 @@ type NodesPage struct {
 	gMem   bt.SmoothGauge
 }
 
-// NewNodesPage constructs a NodesPage honoring CLI/config column and sort preferences.
-func NewNodesPage(showAll bool, visibleCols []string, sortCol string, sortAsc bool, persist bool) *NodesPage {
+func newNodeTableModel(showAll bool, visibleCols []string, sortCol string, sortAsc bool) *bt.TableModel {
 	cols := []bt.ColumnDef{
 		{ID: "NAME", Title: "NAME", Description: config.ColumnDescriptions["NAME"], Width: 18, FlexWeight: 2, Priority: 0, SortHotkey: "n", DefaultVisible: true},
 		{ID: "STATUS", Title: "STATUS", Description: config.ColumnDescriptions["STATUS"], Width: 10, Priority: 0, SortHotkey: "s", DefaultVisible: true},
@@ -58,9 +57,13 @@ func NewNodesPage(showAll bool, visibleCols []string, sortCol string, sortAsc bo
 	} else if len(visibleCols) > 0 {
 		tm.SetVisibleColumns(visibleCols)
 	}
+	return tm
+}
 
+// NewNodesPage constructs a NodesPage honoring CLI/config column and sort preferences.
+func NewNodesPage(showAll bool, visibleCols []string, sortCol string, sortAsc bool, persist bool) *NodesPage {
 	return &NodesPage{
-		table:      tm,
+		table:      newNodeTableModel(showAll, visibleCols, sortCol, sortAsc),
 		persistCol: persist,
 		gReady:     bt.NewSmoothGauge(),
 		gCPU:       bt.NewSmoothGauge(),
@@ -342,11 +345,19 @@ func (p *NodesPage) syncRows() {
 	if !p.hasTheme {
 		theme = bt.ResolveTheme(bt.ThemeDark, true)
 	}
+	populateNodeTable(p.table, p.lastSnap, theme)
+}
 
-	nodes := make([]snapshot.NodeData, len(p.lastSnap.Nodes))
-	copy(nodes, p.lastSnap.Nodes)
+func populateNodeTable(tm *bt.TableModel, snap *snapshot.Snapshot, theme bt.Theme) {
+	if snap == nil {
+		tm.SetItems(nil)
+		return
+	}
 
-	sortCol, sortAsc := p.table.SortState()
+	nodes := make([]snapshot.NodeData, len(snap.Nodes))
+	copy(nodes, snap.Nodes)
+
+	sortCol, sortAsc := tm.SortState()
 	sort.SliceStable(nodes, func(i, j int) bool {
 		a, b := nodes[i], nodes[j]
 		var less bool
@@ -447,7 +458,7 @@ func (p *NodesPage) syncRows() {
 			},
 		}
 	}
-	p.table.SetItems(items)
+	tm.SetItems(items)
 }
 
 func maxPSIPct(p snapshot.PSIData) float64 {

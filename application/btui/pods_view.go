@@ -30,8 +30,7 @@ type PodsPage struct {
 	gMem     bt.SmoothGauge
 }
 
-// NewPodsPage constructs a PodsPage honoring CLI/config column and sort preferences.
-func NewPodsPage(showAll bool, visibleCols []string, sortCol string, sortAsc bool, persist bool) *PodsPage {
+func newPodTableModel(showAll bool, visibleCols []string, sortCol string, sortAsc bool) *bt.TableModel {
 	cols := []bt.ColumnDef{
 		{ID: "NAMESPACE", Title: "NAMESPACE", Description: config.ColumnDescriptions["NAMESPACE"], Width: 13, Priority: 0, SortHotkey: "n", DefaultVisible: true},
 		{ID: "POD", Title: "POD", Description: config.ColumnDescriptions["POD"], Width: 24, FlexWeight: 2, Priority: 0, SortHotkey: "p", DefaultVisible: true},
@@ -58,9 +57,13 @@ func NewPodsPage(showAll bool, visibleCols []string, sortCol string, sortAsc boo
 	} else if len(visibleCols) > 0 {
 		tm.SetVisibleColumns(visibleCols)
 	}
+	return tm
+}
 
+// NewPodsPage constructs a PodsPage honoring CLI/config column and sort preferences.
+func NewPodsPage(showAll bool, visibleCols []string, sortCol string, sortAsc bool, persist bool) *PodsPage {
 	return &PodsPage{
-		table:      tm,
+		table:      newPodTableModel(showAll, visibleCols, sortCol, sortAsc),
 		persistCol: persist,
 		gRunning:   bt.NewSmoothGauge(),
 		gCPU:       bt.NewSmoothGauge(),
@@ -353,21 +356,29 @@ func (p *PodsPage) syncRows() {
 	if !p.hasTheme {
 		theme = bt.ResolveTheme(bt.ThemeDark, true)
 	}
+	populatePodTable(p.table, p.lastSnap, p.namespace, theme)
+}
 
-	nsFilter := strings.TrimSpace(p.namespace)
+func populatePodTable(tm *bt.TableModel, snap *snapshot.Snapshot, namespace string, theme bt.Theme) {
+	if snap == nil {
+		tm.SetItems(nil)
+		return
+	}
+
+	nsFilter := strings.TrimSpace(namespace)
 	if strings.EqualFold(nsFilter, "all") {
 		nsFilter = ""
 	}
 
-	pods := make([]snapshot.PodData, 0, len(p.lastSnap.Pods))
-	for _, pod := range p.lastSnap.Pods {
+	pods := make([]snapshot.PodData, 0, len(snap.Pods))
+	for _, pod := range snap.Pods {
 		if nsFilter != "" && pod.Namespace != nsFilter {
 			continue
 		}
 		pods = append(pods, pod)
 	}
 
-	sortCol, sortAsc := p.table.SortState()
+	sortCol, sortAsc := tm.SortState()
 	sort.SliceStable(pods, func(i, j int) bool {
 		a, b := pods[i], pods[j]
 		var less bool
@@ -463,5 +474,5 @@ func (p *PodsPage) syncRows() {
 			},
 		}
 	}
-	p.table.SetItems(items)
+	tm.SetItems(items)
 }

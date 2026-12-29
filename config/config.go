@@ -112,8 +112,9 @@ func (u UIConfig) AnimationsEnabled() bool {
 	return *u.Animations
 }
 
-// OverviewUIConfig holds column selections for overview tables.
+// OverviewUIConfig holds overview display mode and column selections.
 type OverviewUIConfig struct {
+	Mode     string   `json:"mode,omitempty" yaml:"mode,omitempty"`
 	NodeCols []string `json:"node_cols,omitempty" yaml:"node_cols,omitempty"`
 	PodCols  []string `json:"pod_cols,omitempty" yaml:"pod_cols,omitempty"`
 }
@@ -249,6 +250,34 @@ func SaveOverviewColumns(nodeCols, podCols []string) error {
 	}
 
 	return SaveAppConfig(cfg)
+}
+
+// SaveOverviewMode updates ~/.ktop/config.yaml with the preferred Overview display mode ("charts" or "tables").
+func SaveOverviewMode(mode string) error {
+	normalized, err := NormalizeOverviewMode(mode)
+	if err != nil {
+		return err
+	}
+	cfg, err := LoadAppConfig()
+	if err != nil || cfg == nil {
+		cfg = DefaultAppConfig()
+	}
+	cfg.UI.Overview.Mode = normalized
+	return SaveAppConfig(cfg)
+}
+
+// ValidOverviewModes maps overview mode aliases to canonical names ("charts" or "tables").
+var ValidOverviewModes = map[string]string{
+	"charts":    "charts",
+	"telemetry": "charts",
+	"tables":    "tables",
+	"classic":   "tables",
+	"text":      "tables",
+}
+
+// NormalizeOverviewMode validates and canonicalizes the Overview view mode.
+func NormalizeOverviewMode(mode string) (string, error) {
+	return normalizeOption(mode, "charts", "overview mode", ValidOverviewModes, "charts, tables")
 }
 
 // ValidMetricsSources maps input values to canonical names

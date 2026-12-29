@@ -313,12 +313,12 @@ func (tm *TableModel) HandleKey(msg tea.KeyPressMsg) (handled bool, action Table
 			return true, TableActionSelect
 		}
 		return true, TableActionNone
-	case "y":
+	case "y", "Y":
 		if _, ok := tm.Selected(); ok {
 			return true, TableActionYank
 		}
 		return true, TableActionNone
-	case "x":
+	case "x", "X":
 		return true, TableActionExpand
 	}
 
