@@ -155,7 +155,7 @@ func (p *NodesPage) handleAction(action bt.TableAction) tea.Cmd {
 			cols := p.table.VisibleColumnIDs()
 			_ = config.SaveOverviewColumns(cols, nil)
 		}
-		return toastCmd(bt.ToastInfo, "Nodes Columns", "Updated visible node columns", 2*time.Second)
+		return toastCmd(bt.ToastInfo, "Nodes Columns", "Updated visible node columns", 1500*time.Millisecond)
 	}
 	return nil
 }
@@ -244,7 +244,6 @@ func (p *NodesPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *h
 	listPanel := bt.RenderPanel(theme, bt.PanelOpts{
 		Title:       title,
 		RightTitle:  fmt.Sprintf("sort %s %s", sortCol, arrow),
-		FooterLeft:  "/ filter · = columns · y copy · x expand",
 		FooterRight: fmt.Sprintf("%d cols", len(p.table.VisibleColumnIDs())),
 		Width:       w,
 		Height:      listH,
@@ -478,13 +477,13 @@ func copyAndToastCmd(label, text string) tea.Cmd {
 	return func() tea.Msg {
 		if err := ui.CopyToClipboard(text); err != nil {
 			return ToastMsg{
-				Opts: bt.ToastOpts{Level: bt.ToastWarning, Title: "Clipboard", Message: "Copy unavailable (" + label + ")"},
-				TTL:  2 * time.Second,
+				Opts: bt.ToastOpts{Level: bt.ToastWarning, Title: "Clipboard", Message: "Copy unavailable (" + label + ")", Hint: "Press Esc or Enter to dismiss"},
+				TTL:  0,
 			}
 		}
 		return ToastMsg{
 			Opts: bt.ToastOpts{Level: bt.ToastSuccess, Title: "Copied", Message: label},
-			TTL:  2 * time.Second,
+			TTL:  1500 * time.Millisecond,
 		}
 	}
 }

@@ -570,12 +570,10 @@ func (tm *TableModel) RenderColumnPicker(theme Theme, title string, screenW, scr
 	}
 
 	return RenderPanel(theme, PanelOpts{
-		Title:       title + " Columns",
-		RightTitle:  "space toggle",
-		FooterLeft:  "a all · d defaults",
-		FooterRight: "enter apply · esc close",
-		Width:       pw,
-		Height:      ph,
-		Focused:     true,
+		Title:      title + " Columns",
+		RightTitle: "✕",
+		Width:      pw,
+		Height:     ph,
+		Focused:    true,
 	}, strings.Join(lines, "\n"))
 }

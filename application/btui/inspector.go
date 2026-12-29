@@ -240,7 +240,7 @@ func (im *InspectorModal) HandleKey(msg tea.KeyPressMsg, snap *snapshot.Snapshot
 	tabCount := len(im.tabLabels())
 
 	switch k {
-	case "esc", "q":
+	case "esc":
 		if im.expanded {
 			im.expanded = false
 			return false, nil
@@ -362,7 +362,7 @@ func (im *InspectorModal) HandleMouseClick(x, y, screenW, screenH int, snap *sna
 	relX := x - mr.X
 	relY := y - mr.Y
 
-	if relY == 0 && relX >= mr.W-9 {
+	if relY == 0 && relX >= mr.W-5 {
 		return im.HandleKey(tea.KeyPressMsg{Code: tea.KeyEsc}, snap, screenH)
 	}
 
@@ -531,21 +531,12 @@ func (im *InspectorModal) View(theme bt.Theme, screenW, screenH int, snap *snaps
 
 	content := pills + "\n" + sep + "\n" + body
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:       title,
-		RightTitle:  "esc ✕",
-		FooterLeft:  "1-5 section · x expand · y copy",
-		FooterRight: im.footerRight(),
-		Width:       mr.W,
-		Height:      mr.H,
-		Focused:     true,
+		Title:      title,
+		RightTitle: "✕",
+		Width:      mr.W,
+		Height:     mr.H,
+		Focused:    true,
 	}, content)
-}
-
-func (im *InspectorModal) footerRight() string {
-	if im.parent != nil {
-		return "esc ← back"
-	}
-	return "esc close"
 }
 
 func (im *InspectorModal) renderNodeBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {

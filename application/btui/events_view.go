@@ -270,7 +270,15 @@ func (p *EventsPage) RenderOverlay(theme bt.Theme, w, h int) string {
 }
 
 func (p *EventsPage) KeyHints() []bt.KeyHint {
-	if p.table.IsEditing() && !p.table.IsPickerOpen() {
+	if p.table.IsPickerOpen() {
+		return []bt.KeyHint{
+			{Key: "space", Label: "toggle"},
+			{Key: "a/d", Label: "all/def"},
+			{Key: "↵", Label: "apply"},
+			{Key: "esc", Label: "close"},
+		}
+	}
+	if p.table.IsEditing() {
 		return []bt.KeyHint{
 			{Key: "type", Label: "filter"},
 			{Key: "↵", Label: "apply"},
@@ -388,9 +396,9 @@ func (p *EventsPage) renderEventsTable(theme bt.Theme, w, h int) string {
 	if !sortAsc {
 		arrow = "▼"
 	}
-	footerLeft := "w warn-only · f pause/resume · g jump · / filter · y copy · ↵ detail"
+	footerLeft := ""
 	if p.table.IsEditing() && !p.table.IsPickerOpen() {
-		footerLeft = "filter: /" + p.table.FilterQuery() + "█  (↵ apply · esc clear)"
+		footerLeft = "filter: /" + p.table.FilterQuery() + "█"
 	}
 
 	body := p.table.View(theme, max(16, w-2), max(2, h-2), true, false, "No matching Kubernetes events")

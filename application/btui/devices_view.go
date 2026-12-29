@@ -290,7 +290,15 @@ func (p *DevicesPage) RenderOverlay(theme bt.Theme, w, h int) string {
 }
 
 func (p *DevicesPage) KeyHints() []bt.KeyHint {
-	if p.activeTable().IsEditing() && !p.activeTable().IsPickerOpen() {
+	if p.activeTable().IsPickerOpen() {
+		return []bt.KeyHint{
+			{Key: "space", Label: "toggle"},
+			{Key: "a/d", Label: "all/def"},
+			{Key: "↵", Label: "apply"},
+			{Key: "esc", Label: "close"},
+		}
+	}
+	if p.activeTable().IsEditing() {
 		return []bt.KeyHint{
 			{Key: "type", Label: "filter"},
 			{Key: "↵", Label: "apply"},
@@ -422,9 +430,9 @@ func (p *DevicesPage) renderPane(theme bt.Theme, pane devicesPane, w, h int) str
 	if !sortAsc {
 		arrow = "▼"
 	}
-	footerLeft := "tab pane · / filter · = cols · y copy · x expand · ↵ inspect"
+	footerLeft := ""
 	if tm.IsEditing() && !tm.IsPickerOpen() {
-		footerLeft = "filter: /" + tm.FilterQuery() + "█  (↵ apply · esc clear)"
+		footerLeft = "filter: /" + tm.FilterQuery() + "█"
 	}
 	body := tm.View(theme, max(16, w-2), max(2, h-2), p.focus == pane, false, empty)
 	return bt.RenderPanel(theme, bt.PanelOpts{

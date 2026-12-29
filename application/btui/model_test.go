@@ -597,6 +597,20 @@ func TestOverviewTabularModeAndConsistencyAudit(t *testing.T) {
 	}
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 
+	// Verify tabular Overview updates live node metrics identically to [2] Nodes
+	// even when the top Hotspot stays unchanged between snapshots.
+	updated := m.snap.Clone()
+	for i := range updated.Nodes {
+		if updated.Nodes[i].Name == "worker-us-1a" {
+			updated.Nodes[i].UsageCPUMillis = updated.Nodes[i].AllocatableCPUMillis * 95 / 100
+		}
+	}
+	m.Update(SnapshotMsg{Snapshot: updated})
+	ovTabView := ansi.Strip(m.View().Content)
+	if !strings.Contains(ovTabView, "95%") {
+		t.Fatal("expected tabular Overview Nodes table to reflect live 95% CPU update")
+	}
+
 	// Tab switches focus from Nodes to Pods; 'x' expands Pods; Esc restores.
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	m.Update(tea.KeyPressMsg{Text: "x"})
@@ -608,7 +622,8 @@ func TestOverviewTabularModeAndConsistencyAudit(t *testing.T) {
 		t.Fatal("expected Esc to restore expanded table in tabular Overview")
 	}
 
-	// Enter opens Pod Inspector; 'v' inside Inspector jumps directly to YAML tab.
+	// Enter opens Pod Inspector; verify single 'esc' label (no duplicate modal border 'esc ✕');
+	// 'v' jumps directly to YAML tab; 'q' quits immediately from open Inspector when not text-editing.
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("expected Enter on focused Pods table in tabular Overview to open Pod Inspector")
@@ -617,9 +632,17 @@ func TestOverviewTabularModeAndConsistencyAudit(t *testing.T) {
 	if m.inspector == nil || m.inspector.target.Kind != InspectorPod {
 		t.Fatalf("expected InspectorPod, got %+v", m.inspector)
 	}
+	modalView := ansi.Strip(m.View().Content)
+	if strings.Contains(modalView, "esc ✕") {
+		t.Fatal("expected Inspector modal top-right to render clean '✕' without duplicate 'esc ✕'")
+	}
 	m.Update(tea.KeyPressMsg{Text: "v"})
 	if !strings.Contains(ansi.Strip(m.View().Content), "kind: Pod") {
 		t.Fatal("expected 'v' inside InspectorModal to jump straight to YAML tab")
+	}
+	_, quitFromModal := m.Update(tea.KeyPressMsg{Text: "q"})
+	if quitFromModal == nil {
+		t.Fatal("expected 'q' inside non-editing InspectorModal to quit ktop immediately")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
@@ -644,7 +667,7 @@ func TestOverviewTabularModeAndConsistencyAudit(t *testing.T) {
 		t.Fatal("expected uppercase 'A' to toggle animations")
 	}
 
-	// F1 toggles Help overlay just like '?'.
+	// F1 toggles Help overlay just like '?'; 'q' quits immediately from Help.
 	m.Update(tea.KeyPressMsg{Code: tea.KeyF1})
 	if !m.helpOpen || !strings.Contains(ansi.Strip(m.View().Content), "ktop Help") {
 		t.Fatal("expected F1 to open Help modal")
@@ -654,14 +677,54 @@ func TestOverviewTabularModeAndConsistencyAudit(t *testing.T) {
 		t.Fatal("expected second F1 to close Help modal")
 	}
 
-	// Double-ESC quit confirmation: first Esc shows toast, second Esc emits tea.Quit.
-	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if !m.pendingQuit || !strings.Contains(ansi.Strip(m.View().Content), "Press ESC again to quit") {
-		t.Fatal("expected first Esc with no escapable state to show quit confirmation toast")
+	// Esc NEVER quits ktop; only 'q' / Ctrl+C quit.
+	_, escCmd1 := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	_, escCmd2 := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if escCmd1 != nil || escCmd2 != nil {
+		t.Fatal("expected Esc never to emit tea.Quit (quit is standardized on 'q')")
 	}
-	_, quitCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if quitCmd == nil {
-		t.Fatal("expected second Esc within 2s to emit tea.Quit")
+	_, qCmd := m.Update(tea.KeyPressMsg{Text: "q"})
+	if qCmd == nil {
+		t.Fatal("expected 'q' to emit tea.Quit")
+	}
+
+	// Centered blocking warning/error toast blocks tab switching until dismissed with Esc/Enter.
+	m.Update(ToastMsg{
+		Opts: bt.ToastOpts{
+			Level:   bt.ToastError,
+			Title:   "Metrics Unavailable",
+			Message: "prometheus connection failed",
+			Hint:    "Press Esc or Enter to dismiss",
+		},
+	})
+	if !m.toastShown {
+		t.Fatal("expected blocking error toast to be shown")
+	}
+	prevIdx := m.activeIdx
+	m.Update(tea.KeyPressMsg{Text: "1"})
+	if m.activeIdx != prevIdx || !m.toastShown {
+		t.Fatal("expected blocking error toast to swallow non-dismiss keys like '1'")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.toastShown {
+		t.Fatal("expected Esc to dismiss blocking error toast")
+	}
+
+	// Quick info/success toast dismisses early on any key.
+	m.Update(ToastMsg{
+		Opts: bt.ToastOpts{
+			Level:   bt.ToastSuccess,
+			Title:   "Copied",
+			Message: "pod/api-server",
+		},
+		TTL: 1500 * time.Millisecond,
+	})
+	if !m.toastShown {
+		t.Fatal("expected confirmation toast to be shown")
+	}
+	m.Update(tea.KeyPressMsg{Text: " "})
+	if m.toastShown {
+		t.Fatal("expected quick confirmation toast to dismiss early on space/any key")
 	}
 
 	// Strict zero-color ANSI check under ColorModeNone / monochrome across all 8 tabs.

@@ -273,18 +273,20 @@ func (p *OverviewPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, 
 	p.hotspots = buildHotspots(snap)
 	if len(p.hotspots) == 0 {
 		p.hotspotIdx = 0
-		return
-	}
-	if prevKey != "" {
-		for i, item := range p.hotspots {
-			if item.namespace+"/"+item.name == prevKey {
-				p.hotspotIdx = i
-				return
+	} else {
+		matched := false
+		if prevKey != "" {
+			for i, item := range p.hotspots {
+				if item.namespace+"/"+item.name == prevKey {
+					p.hotspotIdx = i
+					matched = true
+					break
+				}
 			}
 		}
-	}
-	if p.hotspotIdx >= len(p.hotspots) {
-		p.hotspotIdx = len(p.hotspots) - 1
+		if !matched && p.hotspotIdx >= len(p.hotspots) {
+			p.hotspotIdx = len(p.hotspots) - 1
+		}
 	}
 	p.syncTables()
 }
@@ -574,7 +576,15 @@ func (p *OverviewPage) openSelectedHotspot() tea.Cmd {
 func (p *OverviewPage) KeyHints() []bt.KeyHint {
 	if p.mode == overviewTables {
 		tm := p.activeOverviewTable()
-		if tm.IsEditing() && !tm.IsPickerOpen() {
+		if tm.IsPickerOpen() {
+			return []bt.KeyHint{
+				{Key: "space", Label: "toggle"},
+				{Key: "a/d", Label: "all/def"},
+				{Key: "↵", Label: "apply"},
+				{Key: "esc", Label: "close"},
+			}
+		}
+		if tm.IsEditing() {
 			return []bt.KeyHint{
 				{Key: "type", Label: "filter"},
 				{Key: "↵", Label: "apply"},
@@ -725,9 +735,9 @@ func (p *OverviewPage) renderTableModeView(theme bt.Theme, w, h int, snap *snaps
 		if !sortAsc {
 			arrow = "▼"
 		}
-		footerLeft := "v charts · tab pane · / filter · = cols · y copy · x expand · ↵ inspect"
+		footerLeft := ""
 		if tm.IsEditing() && !tm.IsPickerOpen() {
-			footerLeft = "filter: /" + tm.FilterQuery() + "█  (↵ apply · esc clear)"
+			footerLeft = "filter: /" + tm.FilterQuery() + "█"
 		}
 		body := tm.View(theme, max(16, rw-2), max(2, rh-2), focused, false, emptyText)
 		return bt.RenderPanel(theme, bt.PanelOpts{

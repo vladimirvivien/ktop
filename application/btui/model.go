@@ -90,9 +90,6 @@ type RootModel struct {
 	toast      bt.ToastOpts
 	toastShown bool
 
-	pendingQuit   bool
-	pendingQuitAt time.Time
-
 	mouseEnabled  bool
 	animating     bool
 	spinnerActive bool
@@ -220,12 +217,13 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Level:   bt.ToastSuccess,
 				Title:   "Kubernetes API",
 				Message: msg.Message,
-			}, 3*time.Second)
+			}, 1500*time.Millisecond)
 		case health.APIUnhealthy:
 			return m, m.showToast(bt.ToastOpts{
 				Level:      bt.ToastWarning,
 				Title:      "API Reconnecting",
 				Message:    msg.Message,
+				Hint:       "Waiting for API server · Esc to dismiss",
 				Persistent: true,
 			}, 0)
 		case health.APIDisconnected:
@@ -233,7 +231,7 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Level:      bt.ToastError,
 				Title:      "API Disconnected",
 				Message:    msg.Message,
-				Hint:       "Press R to retry · q to quit",
+				Hint:       "Press R to retry · Esc to view cached data · q to quit",
 				Persistent: true,
 			}, 0)
 		}
@@ -250,18 +248,19 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Level:   bt.ToastSuccess,
 				Title:   "Metrics Connected",
 				Message: fmt.Sprintf("%s metrics active", msg.Info.Type),
-			}, 3*time.Second)
+			}, 1500*time.Millisecond)
 		case apprt.MetricsTransitionDisconnected:
 			return m, m.showToast(bt.ToastOpts{
 				Level:   bt.ToastError,
 				Title:   "Metrics Unavailable",
 				Message: fmt.Sprintf("%s connection failed", msg.Info.Type),
-			}, 5*time.Second)
+				Hint:    "Press Esc or Enter to dismiss",
+			}, 0)
 		}
 		return m, nil
 
 	case toastExpireMsg:
-		if msg.id == m.toastID && !m.toast.Persistent {
+		if msg.id == m.toastID && !m.toast.IsBlocking() {
 			m.toastShown = false
 		}
 		return m, nil
@@ -379,13 +378,39 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if k != "esc" && m.pendingQuit {
-		m.pendingQuit = false
+	// Centered toast modal sits at the highest Z-layer.
+	if m.toastShown {
+		if k == "q" {
+			if m.inspector != nil {
+				m.inspector.Close()
+			}
+			return m, tea.Quit
+		}
+		if (k == "R" || k == "r") && m.apiState == health.APIDisconnected && m.onReconnect != nil {
+			m.onReconnect()
+			return m, nil
+		}
+		if m.toast.IsBlocking() {
+			if k == "esc" || k == "enter" {
+				m.toastShown = false
+			}
+			return m, nil
+		}
+		// Quick informational/success confirmations dismiss early on any key.
+		m.toastShown = false
+		if k == "esc" || k == "enter" || k == " " {
+			return m, nil
+		}
 	}
 
 	if m.helpOpen {
 		switch k {
-		case "esc", "?", "f1", "q":
+		case "q":
+			if m.inspector != nil {
+				m.inspector.Close()
+			}
+			return m, tea.Quit
+		case "esc", "?", "f1":
 			m.helpOpen = false
 		}
 		return m, nil
@@ -401,13 +426,17 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 					Level:   bt.ToastInfo,
 					Title:   "Namespace",
 					Message: "Scoped to " + chosen,
-				}, 2*time.Second)
+				}, 1500*time.Millisecond)
 			}
 		}
 		return m, nil
 	}
 
 	if m.inspector != nil {
+		if k == "q" && !m.inspector.IsEditing() {
+			m.inspector.Close()
+			return m, tea.Quit
+		}
 		closed, cmd := m.inspector.HandleKey(msg, m.snap, m.height)
 		if closed {
 			m.inspector.Close()
@@ -462,23 +491,10 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "esc":
-		if page := m.activePage(); page != nil && page.HandleEscape() {
-			return m, nil
+		if page := m.activePage(); page != nil {
+			page.HandleEscape()
 		}
-		if m.pendingQuit && time.Since(m.pendingQuitAt) < 2*time.Second {
-			return m, tea.Quit
-		}
-		if m.toastShown && !m.toast.Persistent && m.toast.Title != "Quit" {
-			m.toastShown = false
-			return m, nil
-		}
-		m.pendingQuit = true
-		m.pendingQuitAt = time.Now()
-		return m, m.showToast(bt.ToastOpts{
-			Level:   bt.ToastInfo,
-			Title:   "Quit",
-			Message: "Press ESC again to quit",
-		}, 2*time.Second)
+		return m, nil
 	}
 
 	// Numeric tab keys 1..9.
@@ -506,6 +522,10 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 	w := max(m.width, 60)
 	h := max(m.height, 18)
 
+	if m.toastShown {
+		m.toastShown = false
+		return m, nil
+	}
 	if m.helpOpen {
 		m.helpOpen = false
 		return m, nil
@@ -623,8 +643,11 @@ func (m *RootModel) showToast(opts bt.ToastOpts, ttl time.Duration) tea.Cmd {
 	id := m.toastID
 	m.toast = opts
 	m.toastShown = true
-	if ttl <= 0 || opts.Persistent {
+	if opts.IsBlocking() {
 		return nil
+	}
+	if ttl <= 0 {
+		ttl = 1500 * time.Millisecond
 	}
 	return tea.Tick(ttl, func(time.Time) tea.Msg {
 		return toastExpireMsg{id: id}
@@ -865,8 +888,30 @@ func (m *RootModel) renderRightNote() string {
 }
 
 func (m *RootModel) keyHints() []bt.KeyHint {
+	if m.toastShown {
+		if m.apiState == health.APIDisconnected {
+			return []bt.KeyHint{
+				{Key: "R", Label: "retry"},
+				{Key: "esc", Label: "dismiss"},
+				{Key: "q", Label: "quit"},
+			}
+		}
+		if m.toast.IsBlocking() {
+			return []bt.KeyHint{
+				{Key: "esc/↵", Label: "dismiss"},
+				{Key: "q", Label: "quit"},
+			}
+		}
+		return []bt.KeyHint{
+			{Key: "any key", Label: "dismiss"},
+			{Key: "q", Label: "quit"},
+		}
+	}
 	if m.helpOpen {
-		return []bt.KeyHint{{Key: "?/esc", Label: "close help"}}
+		return []bt.KeyHint{
+			{Key: "?/esc", Label: "close"},
+			{Key: "q", Label: "quit"},
+		}
 	}
 	if m.nsPicker != nil {
 		return []bt.KeyHint{
@@ -877,7 +922,11 @@ func (m *RootModel) keyHints() []bt.KeyHint {
 		}
 	}
 	if m.inspector != nil {
-		return m.inspector.KeyHints()
+		hints := append([]bt.KeyHint(nil), m.inspector.KeyHints()...)
+		if !m.inspector.IsEditing() {
+			hints = append(hints, bt.KeyHint{Key: "q", Label: "quit"})
+		}
+		return hints
 	}
 	var hints []bt.KeyHint
 	if page := m.activePage(); page != nil {

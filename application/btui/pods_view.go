@@ -162,7 +162,7 @@ func (p *PodsPage) handleAction(action bt.TableAction) tea.Cmd {
 			cols := p.table.VisibleColumnIDs()
 			_ = config.SaveOverviewColumns(nil, cols)
 		}
-		return toastCmd(bt.ToastInfo, "Pods Columns", "Updated visible pod columns", 2*time.Second)
+		return toastCmd(bt.ToastInfo, "Pods Columns", "Updated visible pod columns", 1500*time.Millisecond)
 	}
 	return nil
 }
@@ -251,7 +251,6 @@ func (p *PodsPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *hi
 	listPanel := bt.RenderPanel(theme, bt.PanelOpts{
 		Title:       title,
 		RightTitle:  fmt.Sprintf("sort %s %s", sortCol, arrow),
-		FooterLeft:  "/ filter · = columns · y copy · x expand",
 		FooterRight: fmt.Sprintf("%d cols", len(p.table.VisibleColumnIDs())),
 		Width:       w,
 		Height:      listH,

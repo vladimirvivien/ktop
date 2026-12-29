@@ -42,7 +42,8 @@ func RenderHelpModal(theme bt.Theme, screenW, screenH int) string {
 		row("M", "Toggle mouse support"),
 		row("? / F1", "Toggle this help overlay"),
 		row("R", "Retry Kubernetes API when offline"),
-		row("q / Esc×2", "Quit ktop (or Ctrl+C)"),
+		row("q / Ctrl+C", "Quit ktop immediately"),
+		row("Esc", "Close modal / clear filter / restore"),
 		"",
 		sec("Overview ([1])"),
 		row("v", "Toggle Telemetry Wall ↔ Classic Tables"),
@@ -93,13 +94,12 @@ func RenderHelpModal(theme bt.Theme, screenW, screenH int) string {
 	}
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:       "ktop Help · Keyboard & Mouse Reference",
-		RightTitle:  "? / esc ✕",
-		FooterLeft:  "Mouse: click tabs, focus panels, select/double-click rows, scroll wheel",
-		FooterRight: "esc close",
-		Width:       mw,
-		Height:      mh,
-		Focused:     true,
+		Title:      "ktop Help · Keyboard & Mouse Reference",
+		RightTitle: "✕",
+		FooterLeft: "Mouse: click tabs, focus panels, select/double-click rows, scroll wheel",
+		Width:      mw,
+		Height:     mh,
+		Focused:    true,
 	}, body)
 }
 
@@ -299,12 +299,10 @@ func (np *NamespacePicker) View(theme bt.Theme, screenW, screenH int) string {
 	}
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:       "Switch Namespace",
-		RightTitle:  fmt.Sprintf("%d/%d", len(np.filtered), len(np.all)),
-		FooterLeft:  "type filter · ↑↓ select · ↵ apply",
-		FooterRight: "esc cancel",
-		Width:       mw,
-		Height:      mh,
-		Focused:     true,
+		Title:      "Switch Namespace",
+		RightTitle: fmt.Sprintf("%d/%d · ✕", len(np.filtered), len(np.all)),
+		Width:      mw,
+		Height:     mh,
+		Focused:    true,
 	}, strings.Join(lines, "\n"))
 }
