@@ -3,12 +3,14 @@ package btui
 import (
 	"context"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
 	"github.com/vladimirvivien/ktop/application"
 	apprt "github.com/vladimirvivien/ktop/application/runtime"
+	"github.com/vladimirvivien/ktop/health"
 	"github.com/vladimirvivien/ktop/internal/history"
 	"github.com/vladimirvivien/ktop/internal/snapshot"
 	itheme "github.com/vladimirvivien/ktop/internal/theme"
@@ -17,6 +19,18 @@ import (
 	"github.com/vladimirvivien/ktop/ui/bt"
 )
 
+// ConnectResult holds the Kubernetes client and metrics backend produced by a
+// deferred startup connection.
+type ConnectResult struct {
+	Client        *k8s.Client
+	MetricsSource metrics.MetricsSource
+	Cleanup       func()
+}
+
+// ConnectFunc establishes the Kubernetes client and metrics source asynchronously
+// so the interactive TUI can render immediately even when the API server is offline.
+type ConnectFunc func(ctx context.Context) (*ConnectResult, error)
+
 // Options configures the Bubble Tea v2 interactive TUI runner.
 type Options struct {
 	Theme          string
@@ -24,9 +38,12 @@ type Options struct {
 	InitialPage    string
 	OverviewMode   string
 	Namespace      string
+	InitialContext string
+	InitialUser    string
 	Prefill        time.Duration
 	Animations     bool
 	DemoMode       bool
+	Connector      ConnectFunc
 	PollInterval   time.Duration
 	WarmupTimeout  time.Duration
 	ShowAllColumns bool
@@ -40,24 +57,27 @@ type Options struct {
 
 // App implements application.Runner for the Bubble Tea v2 interactive TUI.
 type App struct {
+	opts Options
+
+	mu            sync.Mutex
 	k8sC          *k8s.Client
 	metricsSource metrics.MetricsSource
-	opts          Options
-
-	mu     sync.Mutex
-	cancel context.CancelFunc
-	prog   *tea.Program
-	live   *apprt.LiveRuntime
+	cleanup       func()
+	cancel        context.CancelFunc
+	prog          *tea.Program
+	live          *apprt.LiveRuntime
+	retryCh       chan struct{}
 }
 
 var _ application.Runner = (*App)(nil)
 
-// NewRunner validates authorization and constructs a Bubble Tea v2 TUI runner.
+// NewRunner validates authorization (when given a live client synchronously) and
+// constructs a Bubble Tea v2 TUI runner.
 func NewRunner(ctx context.Context, k8sC *k8s.Client, metricsSource metrics.MetricsSource, opts Options) (*App, error) {
-	if !opts.DemoMode && k8sC == nil {
+	if !opts.DemoMode && opts.Connector == nil && k8sC == nil {
 		return nil, fmt.Errorf("kubernetes client cannot be nil outside --demo mode")
 	}
-	if !opts.DemoMode {
+	if !opts.DemoMode && k8sC != nil {
 		if err := k8sC.AssertCoreAuthz(ctx); err != nil {
 			return nil, fmt.Errorf("ktop: %w", err)
 		}
@@ -75,6 +95,7 @@ func NewRunner(ctx context.Context, k8sC *k8s.Client, metricsSource metrics.Metr
 		k8sC:          k8sC,
 		metricsSource: metricsSource,
 		opts:          opts,
+		retryCh:       make(chan struct{}, 1),
 	}, nil
 }
 
@@ -86,72 +107,63 @@ func (a *App) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	hist := history.NewStore(history.DefaultMaxSamples)
+
 	var (
-		hist           *history.Store
 		demoGen        *DemoGenerator
 		initialSnap    *snapshot.Snapshot
 		live           *apprt.LiveRuntime
 		yamlFn         YAMLResolver
 		logStarter     LogStreamStarter
 		reconnectFn    func()
-		clusterContext string
-		clusterUser    string
+		clusterContext = a.opts.InitialContext
+		clusterUser    = a.opts.InitialUser
 		metricsHealthy bool
 	)
 
 	if a.opts.DemoMode {
-		hist = history.NewStore(history.DefaultMaxSamples)
 		demoGen, initialSnap = NewDemoGenerator(hist)
 		clusterContext = "demo-cluster"
 		clusterUser = "demo-admin"
 		metricsHealthy = true
 	} else {
-		var err error
-		live, err = apprt.NewLiveRuntime(a.k8sC, a.metricsSource, apprt.LiveOptions{
-			PollInterval:      a.opts.PollInterval,
-			WarmupTimeout:     a.opts.WarmupTimeout,
-			SkipMetricsWarmup: a.opts.Prefill <= 0,
-			OnSnapshot: func(snap *snapshot.Snapshot) {
-				a.send(SnapshotMsg{Snapshot: snap})
-			},
-			OnStatus: func(ev apprt.StatusEvent) {
-				a.send(StatusMsg{Text: ev.Text, Err: ev.Err})
-			},
-			OnAPIHealth: func(ev apprt.APIHealthEvent) {
-				a.send(APIHealthMsg{State: ev.State, Message: ev.Message})
-			},
-			OnMetricsHealth: func(ev apprt.MetricsHealthEvent) {
-				a.send(MetricsHealthMsg{
-					Healthy:    ev.Healthy,
-					Transition: ev.Transition,
-					Info:       ev.Info,
-				})
-			},
-		})
-		if err != nil {
-			return err
-		}
-		hist = live.History()
-		reconnectFn = live.TryReconnect
 		yamlFn = a.resolveObjectYAML
-		if a.k8sC != nil {
-			ctrl := a.k8sC.Controller()
-			logStarter = func(streamCtx context.Context, streamID int, namespace, podName, container string, send func(tea.Msg)) *k8s.LogStreamer {
-				mergedCtx, cancel := context.WithCancel(streamCtx)
-				go func() {
-					select {
-					case <-runCtx.Done():
-						cancel()
-					case <-mergedCtx.Done():
-					}
-				}()
-				return StartBatchedLogStream(mergedCtx, ctrl.GetPodLogs, streamID, namespace, podName, container, send)
+		logStarter = func(streamCtx context.Context, streamID int, namespace, podName, container string, send func(tea.Msg)) *k8s.LogStreamer {
+			a.mu.Lock()
+			client := a.k8sC
+			a.mu.Unlock()
+			if client == nil {
+				send(LogBatchMsg{StreamID: streamID, Err: fmt.Errorf("kubernetes client unavailable")})
+				return nil
 			}
-			clusterContext = a.k8sC.ClusterName()
-			clusterUser = a.k8sC.Username()
+			ctrl := client.Controller()
+			mergedCtx, mergedCancel := context.WithCancel(streamCtx)
+			go func() {
+				select {
+				case <-runCtx.Done():
+					mergedCancel()
+				case <-mergedCtx.Done():
+				}
+			}()
+			return StartBatchedLogStream(mergedCtx, ctrl.GetPodLogs, streamID, namespace, podName, container, send)
 		}
-		if a.metricsSource != nil {
-			metricsHealthy = a.metricsSource.IsHealthy()
+		reconnectFn = a.triggerReconnect
+
+		if a.k8sC != nil {
+			var err error
+			live, err = a.newLiveRuntime(a.k8sC, a.metricsSource, hist)
+			if err != nil {
+				return err
+			}
+			if a.k8sC.ClusterName() != "" {
+				clusterContext = a.k8sC.ClusterName()
+			}
+			if a.k8sC.Username() != "" {
+				clusterUser = a.k8sC.Username()
+			}
+			if a.metricsSource != nil {
+				metricsHealthy = a.metricsSource.IsHealthy()
+			}
 		}
 	}
 
@@ -191,25 +203,198 @@ func (a *App) Run(ctx context.Context) error {
 	a.mu.Unlock()
 	defer func() {
 		a.mu.Lock()
+		activeLive := a.live
+		cleanup := a.cleanup
 		a.cancel = nil
 		a.prog = nil
 		a.live = nil
+		a.cleanup = nil
 		a.mu.Unlock()
+		if activeLive != nil {
+			activeLive.Stop()
+		}
+		if cleanup != nil {
+			cleanup()
+		}
 	}()
 
 	if a.opts.DemoMode {
 		go a.runDemoLoop(runCtx, prog, demoGen)
-	} else {
+	} else if live != nil {
 		go func() {
 			_ = live.Run(runCtx)
 		}()
+	} else if a.opts.Connector != nil {
+		go a.runDeferredConnect(runCtx, hist)
 	}
 
 	_, err := prog.Run()
-	if live != nil {
-		live.Stop()
-	}
 	return err
+}
+
+func (a *App) newLiveRuntime(client *k8s.Client, metricsSource metrics.MetricsSource, hist *history.Store) (*apprt.LiveRuntime, error) {
+	return apprt.NewLiveRuntime(client, metricsSource, apprt.LiveOptions{
+		PollInterval:      a.opts.PollInterval,
+		WarmupTimeout:     a.opts.WarmupTimeout,
+		SkipMetricsWarmup: a.opts.Prefill <= 0,
+		History:           hist,
+		OnSnapshot: func(snap *snapshot.Snapshot) {
+			a.send(SnapshotMsg{Snapshot: snap})
+		},
+		OnStatus: func(ev apprt.StatusEvent) {
+			a.send(StatusMsg{Text: ev.Text, Err: ev.Err})
+		},
+		OnAPIHealth: func(ev apprt.APIHealthEvent) {
+			a.send(APIHealthMsg{State: ev.State, Message: ev.Message})
+		},
+		OnMetricsHealth: func(ev apprt.MetricsHealthEvent) {
+			a.send(MetricsHealthMsg{
+				Healthy:    ev.Healthy,
+				Transition: ev.Transition,
+				Info:       ev.Info,
+			})
+		},
+	})
+}
+
+func (a *App) triggerReconnect() {
+	a.mu.Lock()
+	live := a.live
+	a.mu.Unlock()
+	if live != nil {
+		live.TryReconnect()
+		return
+	}
+	select {
+	case a.retryCh <- struct{}{}:
+	default:
+	}
+}
+
+var startupRetryDelays = [...]time.Duration{
+	2 * time.Second,
+	4 * time.Second,
+	6 * time.Second,
+	8 * time.Second,
+	10 * time.Second,
+}
+
+func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
+	maxAttempts := len(startupRetryDelays)
+	hadFailure := false
+
+	for {
+		for attempt := 1; attempt <= maxAttempts; attempt++ {
+			if ctx.Err() != nil {
+				return
+			}
+
+			res, err := a.opts.Connector(ctx)
+			if err == nil && res != nil && res.Client != nil {
+				if authErr := res.Client.AssertCoreAuthz(ctx); authErr != nil {
+					if res.Cleanup != nil {
+						res.Cleanup()
+					}
+					hadFailure = true
+					a.send(APIHealthMsg{
+						State:   health.APIDisconnected,
+						Message: trimConnectError(authErr),
+					})
+					break
+				}
+
+				live, liveErr := a.newLiveRuntime(res.Client, res.MetricsSource, hist)
+				if liveErr != nil {
+					if res.Cleanup != nil {
+						res.Cleanup()
+					}
+					hadFailure = true
+					a.send(APIHealthMsg{
+						State:   health.APIDisconnected,
+						Message: trimConnectError(liveErr),
+					})
+					break
+				}
+
+				metricsOK := res.MetricsSource != nil && res.MetricsSource.IsHealthy()
+				a.mu.Lock()
+				a.k8sC = res.Client
+				a.metricsSource = res.MetricsSource
+				a.live = live
+				a.cleanup = res.Cleanup
+				a.mu.Unlock()
+
+				a.send(ClusterConnectedMsg{
+					Context:        res.Client.ClusterName(),
+					User:           res.Client.Username(),
+					MetricsHealthy: metricsOK,
+				})
+				if hadFailure {
+					a.send(APIHealthMsg{
+						State:   health.APIHealthy,
+						Message: "Connected to Kubernetes API",
+					})
+				}
+				_ = live.Run(ctx)
+				return
+			}
+
+			if ctx.Err() != nil {
+				return
+			}
+			hadFailure = true
+
+			if attempt < maxAttempts {
+				delay := startupRetryDelays[attempt-1]
+				a.send(APIHealthMsg{
+					State:   health.APIUnhealthy,
+					Message: fmt.Sprintf("Waiting for Kubernetes API (attempt %d/%d)...", attempt, maxAttempts),
+				})
+				timer := time.NewTimer(delay)
+				select {
+				case <-ctx.Done():
+					timer.Stop()
+					return
+				case <-a.retryCh:
+					timer.Stop()
+				case <-timer.C:
+				}
+				continue
+			}
+
+			errMsg := "Kubernetes API server unreachable"
+			if err != nil {
+				errMsg = trimConnectError(err)
+			}
+			a.send(APIHealthMsg{
+				State:   health.APIDisconnected,
+				Message: errMsg,
+			})
+		}
+
+		// Exhausted retries (or failed authz): wait for manual 'R' retry or exit.
+		select {
+		case <-ctx.Done():
+			return
+		case <-a.retryCh:
+			a.send(APIHealthMsg{
+				State:   health.APIUnhealthy,
+				Message: "Retrying Kubernetes API connection...",
+			})
+		}
+	}
+}
+
+func trimConnectError(err error) string {
+	if err == nil {
+		return "Kubernetes API unreachable"
+	}
+	msg := strings.TrimSpace(err.Error())
+	msg = strings.TrimPrefix(msg, "ktop: ")
+	if len(msg) > 96 {
+		msg = msg[:95] + "…"
+	}
+	return msg
 }
 
 // Stop cancels the running Bubble Tea program and live runtime.
@@ -254,12 +439,15 @@ func (a *App) runDemoLoop(ctx context.Context, prog *tea.Program, gen *DemoGener
 }
 
 func (a *App) resolveObjectYAML(kind, namespace, name string) (string, error) {
-	if a.k8sC == nil {
+	a.mu.Lock()
+	client := a.k8sC
+	a.mu.Unlock()
+	if client == nil {
 		return "", fmt.Errorf("kubernetes client unavailable")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	ctrl := a.k8sC.Controller()
+	ctrl := client.Controller()
 	switch kind {
 	case "Node":
 		node, err := ctrl.GetNode(ctx, name)

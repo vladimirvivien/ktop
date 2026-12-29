@@ -45,6 +45,7 @@ type LiveOptions struct {
 	PollInterval      time.Duration
 	WarmupTimeout     time.Duration
 	SkipMetricsWarmup bool
+	History           *history.Store
 	HistoryMaxSamples int
 
 	OnSnapshot      func(*snapshot.Snapshot)
@@ -95,12 +96,17 @@ func NewLiveRuntime(k8sC *k8s.Client, metricsSource metrics.MetricsSource, opts 
 		initialMetricsHealthy = metricsSource.IsHealthy()
 	}
 
+	hist := opts.History
+	if hist == nil {
+		hist = history.NewStore(opts.HistoryMaxSamples)
+	}
+
 	r := &LiveRuntime{
 		k8sC:          k8sC,
 		metricsSource: metricsSource,
 		provider:      provider,
 		opts:          opts,
-		history:       history.NewStore(opts.HistoryMaxSamples),
+		history:       hist,
 		debouncer:     NewMetricsHealthDebouncer(initialMetricsHealthy),
 		refreshCh:     make(chan struct{}, 1),
 	}

@@ -738,3 +738,60 @@ func TestOverviewTabularModeAndConsistencyAudit(t *testing.T) {
 		}
 	}
 }
+
+func TestRootModel_StartupOfflineToastAndRecovery(t *testing.T) {
+	var retried atomic.Bool
+	m := NewRootModel(RootConfig{
+		ThemePreset:    bt.ThemeDark,
+		ColorMode:      itheme.ColorModeTrueColor,
+		ClusterContext: "minikube",
+		ClusterUser:    "minikube",
+		Namespace:      "all",
+		Animations:     false,
+		OnReconnect:    func() { retried.Store(true) },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 130, Height: 38})
+
+	// Simulate API unreachable right at startup (before any snapshot arrives).
+	m.Update(APIHealthMsg{State: health.APIUnhealthy, Message: "Waiting for Kubernetes API (attempt 1/5)..."})
+	if m.inSplash() {
+		t.Fatal("expected full app chrome (not splash) while waiting on unreachable Kubernetes API")
+	}
+	view := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Context: minikube", "1 Overview", "API Reconnecting", "attempt 1/5"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("expected %q in startup offline view", want)
+		}
+	}
+
+	// Exhausted startup retries -> APIDisconnected toast, 'R' triggers retry callback.
+	m.Update(APIHealthMsg{State: health.APIDisconnected, Message: "connection refused"})
+	if !strings.Contains(ansi.Strip(m.View().Content), "API Disconnected") {
+		t.Fatal("expected API Disconnected modal toast")
+	}
+	m.Update(tea.KeyPressMsg{Text: "R"})
+	if !retried.Load() {
+		t.Fatal("expected 'R' during startup API Disconnected toast to invoke reconnect callback")
+	}
+
+	// Verify all 8 tabs render cleanly with zero panic even while snap == nil (after dismissing toast).
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	for _, tabKey := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
+		m.Update(tea.KeyPressMsg{Text: tabKey})
+		lines := strings.Split(m.View().Content, "\n")
+		if len(lines) != 38 {
+			t.Fatalf("offline tab %s: got %d lines, want 38", tabKey, len(lines))
+		}
+	}
+
+	// Simulate successful recovery: ClusterConnectedMsg + APIHealthy + live SnapshotMsg.
+	m.Update(ClusterConnectedMsg{Context: "minikube", User: "minikube", MetricsHealthy: true})
+	m.Update(APIHealthMsg{State: health.APIHealthy, Message: "Connected to Kubernetes API"})
+	hist := history.NewStore(history.DefaultMaxSamples)
+	_, snap := NewDemoGenerator(hist)
+	m.Update(SnapshotMsg{Snapshot: snap})
+	m.Update(tea.KeyPressMsg{Text: "1"})
+	if m.apiState != health.APIHealthy {
+		t.Fatalf("expected APIHealthy after recovery, got %v", m.apiState)
+	}
+}

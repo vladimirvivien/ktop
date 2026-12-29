@@ -209,6 +209,17 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.lastErr = msg.Err
 		return m, nil
 
+	case ClusterConnectedMsg:
+		if msg.Context != "" {
+			m.clusterContext = msg.Context
+		}
+		if msg.User != "" {
+			m.clusterUser = msg.User
+		}
+		m.metricsHealthy = msg.MetricsHealthy
+		m.apiState = health.APIHealthy
+		return m, nil
+
 	case APIHealthMsg:
 		m.apiState = msg.State
 		switch msg.State {
@@ -363,22 +374,8 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	// Allow skipping an active --prefill splash screen immediately with Enter or Space.
-	if m.inSplash() {
-		switch k {
-		case "q":
-			return m, tea.Quit
-		case "enter", " ":
-			if m.snap != nil {
-				m.prefillDone = true
-				m.spinnerActive = false
-			}
-			return m, nil
-		}
-		return m, nil
-	}
-
-	// Centered toast modal sits at the highest Z-layer.
+	// Centered toast modal sits at the highest Z-layer (including while waiting
+	// for an initial Kubernetes API connection at startup).
 	if m.toastShown {
 		if k == "q" {
 			if m.inspector != nil {
@@ -401,6 +398,26 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		if k == "esc" || k == "enter" || k == " " {
 			return m, nil
 		}
+	}
+
+	// Allow skipping an active --prefill splash screen immediately with Enter or Space.
+	if m.inSplash() {
+		switch k {
+		case "q":
+			return m, tea.Quit
+		case "R", "r":
+			if m.apiState == health.APIDisconnected && m.onReconnect != nil {
+				m.onReconnect()
+			}
+			return m, nil
+		case "enter", " ":
+			if m.snap != nil {
+				m.prefillDone = true
+				m.spinnerActive = false
+			}
+			return m, nil
+		}
+		return m, nil
 	}
 
 	if m.helpOpen {
@@ -708,6 +725,10 @@ func scheduleSpinnerTick() tea.Cmd {
 }
 
 func (m *RootModel) inSplash() bool {
+	if m.snap == nil && m.apiState != health.APIHealthy {
+		// Show full app chrome behind the centered API Reconnecting / Disconnected toast.
+		return false
+	}
 	return m.snap == nil || (m.prefill > 0 && !m.prefillDone)
 }
 
@@ -774,7 +795,11 @@ func (m *RootModel) renderBase(w, h int) string {
 	if m.inSplash() {
 		body = m.renderLoadingState(w, availH)
 	} else if page := m.activePage(); page != nil {
-		body = page.View(m.theme, w, availH, m.snap, m.history)
+		snap := m.snap
+		if snap == nil {
+			snap = &snapshot.Snapshot{}
+		}
+		body = page.View(m.theme, w, availH, snap, m.history)
 	}
 
 	return infoBar + "\n" + tabBar + "\n" + normalizeBlockHeight(body, w, availH) + "\n" + keyBar

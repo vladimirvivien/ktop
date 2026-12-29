@@ -463,6 +463,107 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 	}
 	o.ksmMode = normalizedKSM
 
+	// Interactive --ui=v2 launches the full TUI immediately and connects to the
+	// Kubernetes API in the background, showing a centered reconnecting/offline
+	// toast instead of fast-exiting if the API server is unavailable at startup.
+	if !o.noui && o.uiEngine == "v2" {
+		tblOpts := resolveTableOptions(c, o, appConfig, true)
+		nsLabel := o.namespace
+		if nsLabel == "" && o.kubeFlags.Namespace != nil && *o.kubeFlags.Namespace != "" {
+			nsLabel = *o.kubeFlags.Namespace
+		}
+		if nsLabel == "" || nsLabel == k8s.AllNamespaces {
+			nsLabel = "all"
+		}
+
+		initialCtx, initialUser := readKubeContextMeta(o.kubeFlags)
+		enableFallback := !c.Flags().Changed("metrics-source")
+		promConfig := &promMetrics.PromConfig{
+			Enabled:        true,
+			ScrapeInterval: cfg.Prometheus.ScrapeInterval,
+			RetentionTime:  cfg.Prometheus.RetentionTime,
+			MaxSamples:     cfg.Prometheus.MaxSamples,
+			Components:     cfg.Prometheus.Components,
+		}
+
+		connector := func(connCtx context.Context) (*btui.ConnectResult, error) {
+			client, err := k8s.New(o.kubeFlags)
+			if err != nil {
+				slog.Warn("kubernetes API connection attempt failed", "error", err)
+				return nil, fmt.Errorf("failed to connect to Kubernetes API: %w", err)
+			}
+			slog.Info("cluster connected", "host", client.RESTConfig().Host)
+
+			ctrl := client.Controller()
+			if o.ksmMode != ksm.ModeOff {
+				ctrl.SetKSMCollector(ksm.NewCollector(nil, client.RESTConfig(), ksm.Config{
+					Mode:          o.ksmMode,
+					Endpoint:      o.ksmEndpoint,
+					NamespaceHint: o.namespace,
+				}))
+			}
+			ctrl.SetSLICollector(sli.NewCollector(nil, client.RESTConfig(), func(listCtx context.Context) ([]string, error) {
+				nodes, err := ctrl.GetNodeList(listCtx)
+				if err != nil {
+					return nil, err
+				}
+				names := make([]string, 0, len(nodes))
+				for _, n := range nodes {
+					if n != nil {
+						names = append(names, n.Name)
+					}
+				}
+				return names, nil
+			}, sli.Config{}))
+
+			metricsSource, promSource, err := selectMetricsSource(connCtx, cfg.Source.Type, client, promConfig, enableFallback, false)
+			if err != nil {
+				slog.Warn("metrics source unavailable during startup", "error", err)
+			}
+			var cleanup func()
+			if promSource != nil {
+				cleanup = func() { _ = promSource.Stop() }
+			}
+			return &btui.ConnectResult{
+				Client:        client,
+				MetricsSource: metricsSource,
+				Cleanup:       cleanup,
+			}, nil
+		}
+
+		runner, err := btui.NewRunner(ctx, nil, nil, btui.Options{
+			Theme:          o.theme,
+			ColorMode:      o.colorMode,
+			InitialPage:    o.page,
+			OverviewMode:   o.overviewMode,
+			Namespace:      nsLabel,
+			InitialContext: initialCtx,
+			InitialUser:    initialUser,
+			Prefill:        o.prefill,
+			Animations:     animationsEnabled,
+			Connector:      connector,
+			WarmupTimeout:  warmupTimeout,
+			ShowAllColumns: o.showAllColumns,
+			NodeColumns:    tblOpts.nodeColumns,
+			PodColumns:     tblOpts.podColumns,
+			NodeSortCol:    tblOpts.nodeSortCol,
+			NodeSortAsc:    tblOpts.nodeSortAsc,
+			PodSortCol:     tblOpts.podSortCol,
+			PodSortAsc:     tblOpts.podSortAsc,
+		})
+		if err != nil {
+			return WrapExitError(ExitGeneralError, err)
+		}
+		if err := runner.Run(ctx); err != nil {
+			slog.Error("application exited with error", "error", err)
+			if isTimeoutError(err) {
+				return WrapExitError(ExitCollectionTimeout, err)
+			}
+			return WrapExitError(ExitGeneralError, err)
+		}
+		return nil
+	}
+
 	k8sC, err := k8s.New(o.kubeFlags)
 	if err != nil {
 		slog.Error("kubernetes client creation failed", "error", err)
@@ -554,41 +655,6 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 				return WrapExitError(ExitCollectionTimeout, err)
 			}
 			return WrapExitError(ExitK8sConnectError, err)
-		}
-	} else if o.uiEngine == "v2" {
-		tblOpts := resolveTableOptions(c, o, appConfig, true)
-		nsLabel := o.namespace
-		if nsLabel == "" && o.kubeFlags.Namespace != nil && *o.kubeFlags.Namespace != "" {
-			nsLabel = *o.kubeFlags.Namespace
-		}
-		if nsLabel == "" || nsLabel == k8s.AllNamespaces {
-			nsLabel = "all"
-		}
-		runner, err = btui.NewRunner(runCtx, k8sC, metricsSource, btui.Options{
-			Theme:          o.theme,
-			ColorMode:      o.colorMode,
-			InitialPage:    o.page,
-			OverviewMode:   o.overviewMode,
-			Namespace:      nsLabel,
-			Prefill:        o.prefill,
-			Animations:     animationsEnabled,
-			WarmupTimeout:  warmupTimeout,
-			ShowAllColumns: o.showAllColumns,
-			NodeColumns:    tblOpts.nodeColumns,
-			PodColumns:     tblOpts.podColumns,
-			NodeSortCol:    tblOpts.nodeSortCol,
-			NodeSortAsc:    tblOpts.nodeSortAsc,
-			PodSortCol:     tblOpts.podSortCol,
-			PodSortAsc:     tblOpts.podSortAsc,
-		})
-		if err != nil {
-			if isTimeoutError(err) {
-				return WrapExitError(ExitCollectionTimeout, err)
-			}
-			if strings.Contains(err.Error(), "authorized") || strings.Contains(err.Error(), "failed to list") {
-				return WrapExitError(ExitK8sConnectError, err)
-			}
-			return WrapExitError(ExitGeneralError, err)
 		}
 	} else {
 		tblOpts := resolveTableOptions(c, o, appConfig, true)
@@ -740,6 +806,26 @@ func resolveTableOptions(c *cobra.Command, o *ktopCmdOptions, appConfig *config.
 		res.podSortCol = "MEMORY"
 	}
 	return res
+}
+
+// readKubeContextMeta reads current context and user from local kubeconfig
+// without making any network calls so offline startup can populate the header.
+func readKubeContextMeta(flags *genericclioptions.ConfigFlags) (ctxName, userName string) {
+	if flags == nil {
+		return "", ""
+	}
+	rawCfg, err := flags.ToRawKubeConfigLoader().RawConfig()
+	if err != nil {
+		return "", ""
+	}
+	ctxName = rawCfg.CurrentContext
+	if flags.Context != nil && strings.TrimSpace(*flags.Context) != "" {
+		ctxName = strings.TrimSpace(*flags.Context)
+	}
+	if ctxObj, ok := rawCfg.Contexts[ctxName]; ok && ctxObj != nil {
+		userName = ctxObj.AuthInfo
+	}
+	return ctxName, userName
 }
 
 func parseSortFlag(val string) (string, bool) {

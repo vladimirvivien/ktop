@@ -40,6 +40,14 @@ type APIHealthMsg struct {
 	Message string
 }
 
+// ClusterConnectedMsg updates top-bar metadata once an asynchronous startup
+// connection to the Kubernetes API succeeds.
+type ClusterConnectedMsg struct {
+	Context        string
+	User           string
+	MetricsHealthy bool
+}
+
 // MetricsHealthMsg reports a debounced metrics backend health update.
 type MetricsHealthMsg struct {
 	Healthy    bool
