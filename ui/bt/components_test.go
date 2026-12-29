@@ -123,9 +123,13 @@ func TestRenderTopBarToastAndTable_Geometry(t *testing.T) {
 			MetricsOK:  true,
 			Badge:      "● LIVE",
 			BadgeLevel: ToastSuccess,
+			AppVersion: "v0.9.0",
 		})
 		if got := lipgloss.Width(hdr); got != w {
 			t.Fatalf("RenderInfoHeader(width=%d) visual width = %d, want %d", w, got, w)
+		}
+		if w >= 96 && !strings.Contains(ansi.Strip(hdr), "v0.9.0") {
+			t.Fatalf("RenderInfoHeader(width=%d) missing AppVersion", w)
 		}
 
 		bar := RenderTopBar(theme, w, tabs, 0, "")

@@ -7,6 +7,7 @@ import (
 
 	tea "charm.land/bubbletea/v2"
 	apprt "github.com/vladimirvivien/ktop/application/runtime"
+	"github.com/vladimirvivien/ktop/buildinfo"
 	"github.com/vladimirvivien/ktop/health"
 	"github.com/vladimirvivien/ktop/internal/format"
 	"github.com/vladimirvivien/ktop/internal/history"
@@ -853,6 +854,7 @@ func (m *RootModel) infoHeaderOpts() bt.InfoHeaderOpts {
 		MetricsOK:  metricsOK,
 		Badge:      badge,
 		BadgeLevel: badgeLvl,
+		AppVersion: buildinfo.Version,
 	}
 }
 

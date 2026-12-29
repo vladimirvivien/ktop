@@ -49,6 +49,7 @@ type InfoHeaderOpts struct {
 	MetricsOK  bool
 	Badge      string
 	BadgeLevel ToastLevel
+	AppVersion string
 }
 
 // RenderInfoHeader renders a compact 1-row borderless informational strip showing
@@ -124,7 +125,7 @@ func RenderInfoHeader(theme Theme, width int, opts InfoHeaderOpts) string {
 		left = " " + brand + "  " + strings.Join(compactSegs, sep)
 	}
 
-	right := ""
+	var rightParts []string
 	if opts.Badge != "" {
 		var badgeStyle lipgloss.Style
 		if theme.Monochrome {
@@ -141,7 +142,14 @@ func RenderInfoHeader(theme Theme, width int, opts InfoHeaderOpts) string {
 				badgeStyle = theme.StyleFG(theme.Accent).Bold(true)
 			}
 		}
-		right = badgeStyle.Render(opts.Badge) + " "
+		rightParts = append(rightParts, badgeStyle.Render(opts.Badge))
+	}
+	if opts.AppVersion != "" && width >= 96 {
+		rightParts = append(rightParts, lblStyle.Render(opts.AppVersion))
+	}
+	right := ""
+	if len(rightParts) > 0 {
+		right = strings.Join(rightParts, sep) + " "
 	}
 
 	lw := lipgloss.Width(left)
