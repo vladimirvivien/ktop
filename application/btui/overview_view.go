@@ -843,18 +843,26 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 	} else if s.ContainerRestarts > 0 {
 		rstStyle = theme.StyleFG(theme.Warn)
 	}
-	scopeLine := fmt.Sprintf(" %s %s · %s · %s",
-		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Scope")),
-		theme.StyleFG(theme.Text).Render(fmt.Sprintf("%d ns", s.Namespaces)),
-		theme.StyleFG(theme.Text).Render(fmt.Sprintf("%d ctrs", s.ContainerCount)),
-		rstStyle.Render(fmt.Sprintf("%d rst", s.ContainerRestarts)),
-	)
 
 	sep := theme.StyleFG(theme.Subtle).Render(" · ")
 	div := theme.StyleFG(theme.Border).Render(" │ ")
 	if theme.Monochrome {
 		sep = " · "
 		div = " │ "
+	}
+
+	formatScopeRow := func(colW int) string {
+		nsUnit := "NS"
+		if colW >= 44 {
+			nsUnit = "Namespaces"
+		}
+		return fmt.Sprintf(" %s%s%s%s%s",
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%d %s", s.Namespaces, nsUnit)),
+			sep,
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%d Containers", s.ContainerCount)),
+			sep,
+			rstStyle.Render(fmt.Sprintf("%d Restarts", s.ContainerRestarts)),
+		)
 	}
 
 	if w < 84 {
@@ -865,9 +873,9 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 				theme.StyleFG(hc).Bold(true).Render(statusLabel),
 				theme.StyleFG(nodesCol).Render(nodesGlyph+" Nodes"), s.NodesReady, s.NodesCount,
 				theme.StyleFG(podsCol).Render(podsGlyph+" Pods"), s.PodsRunning, s.PodsAvailable),
-			fmt.Sprintf(" %d ns · %d ctrs · %s · Dep %d/%d · SLIs %s",
+			fmt.Sprintf(" %d NS · %d Containers · %s · Dep %d/%d · SLIs %s",
 				s.Namespaces, s.ContainerCount,
-				rstStyle.Render(fmt.Sprintf("%d rst", s.ContainerRestarts)),
+				rstStyle.Render(fmt.Sprintf("%d Restarts", s.ContainerRestarts)),
 				s.DeploymentsReady, s.DeploymentsTotal, sliText),
 			" " + theme.StyleFG(theme.Muted).Render("Signals ") + p.buildSignalPills(theme, snap),
 		}
@@ -900,15 +908,14 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 		),
 	}
 
-	col2 := []string{
-		p.renderStatusRatioRow(theme, "Nodes", nodesGlyph, fmt.Sprintf("%d/%d Ready", s.NodesReady, s.NodesCount), p.gNodes.Value(), nodesCol),
-		p.renderStatusRatioRow(theme, "Pods", podsGlyph, fmt.Sprintf("%d/%d Run", s.PodsRunning, s.PodsAvailable), p.gPods.Value(), podsCol),
-		scopeLine,
-	}
-
 	if w < 108 {
 		leftW := (innerW - 3) / 2
 		rightW := innerW - 3 - leftW
+		col2 := []string{
+			p.renderStatusRatioRow(theme, "Nodes", nodesGlyph, fmt.Sprintf("%d/%d Ready", s.NodesReady, s.NodesCount), p.gNodes.Value(), nodesCol),
+			p.renderStatusRatioRow(theme, "Pods", podsGlyph, fmt.Sprintf("%d/%d Run", s.PodsRunning, s.PodsAvailable), p.gPods.Value(), podsCol),
+			formatScopeRow(rightW),
+		}
 		rows := make([]string, len(col1))
 		for i := range col1 {
 			rows[i] = bt.FitLine(col1[i], leftW) + div + bt.FitLine(col2[i], rightW)
@@ -921,7 +928,18 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 		}, strings.Join(rows, "\n"))
 	}
 
-	// 3-column layout: Health & Signals | Fleet & Scope | Workloads & Storage.
+	// 3-column layout: Health & Signals | Fleet & Counts | Workloads & Storage.
+	avail := innerW - 6 // two " │ " dividers
+	w1 := avail * 34 / 100
+	w2 := avail * 37 / 100
+	w3 := avail - w1 - w2
+
+	col2 := []string{
+		p.renderStatusRatioRow(theme, "Nodes", nodesGlyph, fmt.Sprintf("%d/%d Ready", s.NodesReady, s.NodesCount), p.gNodes.Value(), nodesCol),
+		p.renderStatusRatioRow(theme, "Pods", podsGlyph, fmt.Sprintf("%d/%d Run", s.PodsRunning, s.PodsAvailable), p.gPods.Value(), podsCol),
+		formatScopeRow(w2),
+	}
+
 	depText := renderReadyFraction(theme, s.DeploymentsReady, s.DeploymentsTotal)
 	dsText := renderReadyFraction(theme, s.DaemonSetsReady, s.DaemonSetsDesired)
 	col3 := []string{
@@ -941,11 +959,6 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 			s.PVCount, sep, s.PVCCount, sep, s.VolumesInUse,
 		),
 	}
-
-	avail := innerW - 6 // two " │ " dividers
-	w1 := avail * 37 / 100
-	w2 := avail * 32 / 100
-	w3 := avail - w1 - w2
 
 	rows := make([]string, len(col1))
 	for i := range col1 {
