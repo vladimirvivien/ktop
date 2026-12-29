@@ -791,20 +791,20 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 
 	score := int(math.Round(p.gHealth.Value() * 100))
 	statusLabel := "HEALTHY"
-	glyph := "●"
+	healthGlyph := "●"
 	if s.HealthScore < 50 {
 		statusLabel = "CRITICAL"
-		glyph = "✕"
+		healthGlyph = "✕"
 	} else if s.HealthScore < 80 {
 		statusLabel = "DEGRADED"
-		glyph = "▲"
+		healthGlyph = "▲"
 	}
 	hc := theme.HealthColor(s.HealthScore)
 
 	sliText := theme.StyleFG(theme.Muted).Render("n/a")
 	if s.SLIAvailable {
 		if s.SLIUnhealthyComponents > 0 {
-			sliText = theme.StyleFG(theme.Crit).Render(fmt.Sprintf("%d fail", s.SLIUnhealthyComponents))
+			sliText = theme.StyleFG(theme.Crit).Bold(true).Render(fmt.Sprintf("%d fail", s.SLIUnhealthyComponents))
 		} else {
 			sliText = theme.StyleFG(theme.OK).Render("OK")
 		}
@@ -814,79 +814,149 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 		ksmText = theme.StyleFG(theme.OK).Render("active")
 	}
 
-	if w < 92 {
-		barW := clampInt(innerW-28, 6, 14)
-		lines := []string{
-			fmt.Sprintf(" %s %s %s  %s",
-				theme.StyleFG(hc).Bold(true).Render(glyph),
-				theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%d/100", score)),
-				theme.StyleFG(hc).Bold(true).Render(statusLabel),
-				bt.RenderMeter(theme, p.gHealth.Value(), barW, false, hc)),
-			fmt.Sprintf(" Nodes %d/%d · Pods %d/%d · Deploys %d/%d · SLIs %s · KSM %s",
-				s.NodesReady, s.NodesCount, s.PodsRunning, s.PodsAvailable,
-				s.DeploymentsReady, s.DeploymentsTotal, sliText, ksmText),
-			" " + theme.StyleFG(theme.Muted).Render("Signals: ") + p.buildSignalPills(theme, snap),
-		}
-		return bt.RenderPanel(theme, bt.PanelOpts{
-			Title:      "Cluster Summary",
-			RightTitle: fmt.Sprintf("%d ns · %d ctrs", s.Namespaces, s.ContainerCount),
-			Width:      w,
-			Height:     h,
-			Focused:    p.focus == focusHealth,
-		}, strings.Join(lines, "\n"))
+	// Nodes status indicator (colorized dot + ratio, no bulky bar graph).
+	nodesGlyph, nodesCol := "●", theme.OK
+	switch {
+	case s.NodesCount == 0:
+		nodesGlyph, nodesCol = "○", theme.Muted
+	case s.NodesReady == 0:
+		nodesGlyph, nodesCol = "✕", theme.Crit
+	case s.NodesReady < s.NodesCount || s.NodePressureCount > 0:
+		nodesGlyph, nodesCol = "▲", theme.Warn
 	}
 
-	// Clean 3-row 2-column internal split with plain-text pre-padded alignment.
-	leftW := (innerW - 3) / 2
-	rightW := innerW - 3 - leftW
+	// Pods status indicator.
+	podsGlyph, podsCol := "●", theme.OK
+	switch {
+	case s.PodsAvailable == 0:
+		podsGlyph, podsCol = "○", theme.Muted
+	case s.CrashLoopPods > 0 || s.OOMKillCount > 0:
+		podsGlyph, podsCol = "✕", theme.Crit
+	case s.PodsRunning < s.PodsAvailable || s.ProbeFailingPods > 0:
+		podsGlyph, podsCol = "▲", theme.Warn
+	}
+
+	// Restarts badge colorization.
+	rstStyle := theme.StyleFG(theme.Muted)
+	if s.ContainerRestarts >= 10 {
+		rstStyle = theme.StyleFG(theme.Crit).Bold(true)
+	} else if s.ContainerRestarts > 0 {
+		rstStyle = theme.StyleFG(theme.Warn)
+	}
+	scopeLine := fmt.Sprintf(" %s %s · %s · %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Scope")),
+		theme.StyleFG(theme.Text).Render(fmt.Sprintf("%d ns", s.Namespaces)),
+		theme.StyleFG(theme.Text).Render(fmt.Sprintf("%d ctrs", s.ContainerCount)),
+		rstStyle.Render(fmt.Sprintf("%d rst", s.ContainerRestarts)),
+	)
+
+	sep := theme.StyleFG(theme.Subtle).Render(" · ")
 	div := theme.StyleFG(theme.Border).Render(" │ ")
 	if theme.Monochrome {
+		sep = " · "
 		div = " │ "
 	}
 
-	healthBarW := clampInt(leftW-27, 8, 16)
-	leftLines := []string{
-		fmt.Sprintf(" %s %s  %s  %s",
-			theme.StyleFG(hc).Bold(true).Render(glyph),
+	if w < 84 {
+		lines := []string{
+			fmt.Sprintf(" %s %s %s  %s %d/%d  %s %d/%d",
+				theme.StyleFG(hc).Bold(true).Render(healthGlyph),
+				theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%d/100", score)),
+				theme.StyleFG(hc).Bold(true).Render(statusLabel),
+				theme.StyleFG(nodesCol).Render(nodesGlyph+" Nodes"), s.NodesReady, s.NodesCount,
+				theme.StyleFG(podsCol).Render(podsGlyph+" Pods"), s.PodsRunning, s.PodsAvailable),
+			fmt.Sprintf(" %d ns · %d ctrs · %s · Dep %d/%d · SLIs %s",
+				s.Namespaces, s.ContainerCount,
+				rstStyle.Render(fmt.Sprintf("%d rst", s.ContainerRestarts)),
+				s.DeploymentsReady, s.DeploymentsTotal, sliText),
+			" " + theme.StyleFG(theme.Muted).Render("Signals ") + p.buildSignalPills(theme, snap),
+		}
+		return bt.RenderPanel(theme, bt.PanelOpts{
+			Title:   "Cluster Summary",
+			Width:   w,
+			Height:  h,
+			Focused: p.focus == focusHealth,
+		}, strings.Join(lines, "\n"))
+	}
+
+	col1 := []string{
+		fmt.Sprintf(" %s %s %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Health")),
+			theme.StyleFG(hc).Bold(true).Render(healthGlyph),
 			theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%3d/100", score)),
-			theme.StyleFG(hc).Bold(true).Render(fmt.Sprintf("%-8s", statusLabel)),
-			bt.RenderMeter(theme, p.gHealth.Value(), healthBarW, false, hc),
+			theme.StyleFG(hc).Bold(true).Render(statusLabel),
 		),
-		fmt.Sprintf(" %s %s · %s %s · %s %s",
-			theme.StyleFG(theme.Muted).Render("Uptime"),
+		fmt.Sprintf(" %s %s%s%s %s%s%s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Uptime")),
 			theme.StyleFG(theme.Text).Render(format.Uptime(s.Uptime)),
-			theme.StyleFG(theme.Muted).Render("SLIs"),
-			sliText,
-			theme.StyleFG(theme.Muted).Render("KSM"),
-			ksmText,
+			sep,
+			theme.StyleFG(theme.Muted).Render("SLIs"), sliText,
+			sep,
+			theme.StyleFG(theme.Muted).Render("KSM"), ksmText,
 		),
-		" " + theme.StyleFG(theme.Muted).Render("Signals: ") + p.buildSignalPills(theme, snap),
-	}
-
-	// Compact 12-cell aligned meters for Nodes & Pods; scannable workload/storage line on row 3.
-	invBarW := clampInt(rightW-31, 8, 14)
-	rightLines := []string{
-		p.renderInventoryRow(theme, "Nodes", fmt.Sprintf("%d/%d Ready", s.NodesReady, s.NodesCount), p.gNodes.Value(), invBarW, theme.OK),
-		p.renderInventoryRow(theme, "Pods", fmt.Sprintf("%d/%d Run", s.PodsRunning, s.PodsAvailable), p.gPods.Value(), invBarW, theme.Accent),
 		fmt.Sprintf(" %s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-9s", "Workloads")),
-			theme.StyleFG(theme.Text).Render(fmt.Sprintf("Dep %d/%d · DS %d/%d · STS %d · Jobs %d · PVCs %d",
-				s.DeploymentsReady, s.DeploymentsTotal, s.DaemonSetsReady, s.DaemonSetsDesired,
-				s.StatefulSetsReady, s.JobsCount, s.PVCCount)),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Signals")),
+			p.buildSignalPills(theme, snap),
 		),
 	}
 
-	rows := make([]string, len(leftLines))
-	for i := range leftLines {
-		rows[i] = bt.FitLine(leftLines[i], leftW) + div + bt.FitLine(rightLines[i], rightW)
+	col2 := []string{
+		p.renderStatusRatioRow(theme, "Nodes", nodesGlyph, fmt.Sprintf("%d/%d Ready", s.NodesReady, s.NodesCount), p.gNodes.Value(), nodesCol),
+		p.renderStatusRatioRow(theme, "Pods", podsGlyph, fmt.Sprintf("%d/%d Run", s.PodsRunning, s.PodsAvailable), p.gPods.Value(), podsCol),
+		scopeLine,
+	}
+
+	if w < 108 {
+		leftW := (innerW - 3) / 2
+		rightW := innerW - 3 - leftW
+		rows := make([]string, len(col1))
+		for i := range col1 {
+			rows[i] = bt.FitLine(col1[i], leftW) + div + bt.FitLine(col2[i], rightW)
+		}
+		return bt.RenderPanel(theme, bt.PanelOpts{
+			Title:   "Cluster Summary",
+			Width:   w,
+			Height:  h,
+			Focused: p.focus == focusHealth,
+		}, strings.Join(rows, "\n"))
+	}
+
+	// 3-column layout: Health & Signals | Fleet & Scope | Workloads & Storage.
+	depText := renderReadyFraction(theme, s.DeploymentsReady, s.DeploymentsTotal)
+	dsText := renderReadyFraction(theme, s.DaemonSetsReady, s.DaemonSetsDesired)
+	col3 := []string{
+		fmt.Sprintf(" %s %s%s%s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Deploys")),
+			depText, sep,
+			theme.StyleFG(theme.Muted).Render("DS"), dsText,
+		),
+		fmt.Sprintf(" %s %s %d%s%s %d%s%s %d",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Batch")),
+			theme.StyleFG(theme.Muted).Render("STS"), s.StatefulSetsReady, sep,
+			theme.StyleFG(theme.Muted).Render("Jobs"), s.JobsCount, sep,
+			theme.StyleFG(theme.Muted).Render("Cron"), s.CronJobsCount,
+		),
+		fmt.Sprintf(" %s %d PVs%s%d PVCs%s%d Vols",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Storage")),
+			s.PVCount, sep, s.PVCCount, sep, s.VolumesInUse,
+		),
+	}
+
+	avail := innerW - 6 // two " │ " dividers
+	w1 := avail * 37 / 100
+	w2 := avail * 32 / 100
+	w3 := avail - w1 - w2
+
+	rows := make([]string, len(col1))
+	for i := range col1 {
+		rows[i] = bt.FitLine(col1[i], w1) + div + bt.FitLine(col2[i], w2) + div + bt.FitLine(col3[i], w3)
 	}
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:      "Cluster Summary",
-		RightTitle: fmt.Sprintf("%d ns · %d ctrs · %d rst", s.Namespaces, s.ContainerCount, s.ContainerRestarts),
-		Width:      w,
-		Height:     h,
-		Focused:    p.focus == focusHealth,
+		Title:   "Cluster Summary",
+		Width:   w,
+		Height:  h,
+		Focused: p.focus == focusHealth,
 	}, strings.Join(rows, "\n"))
 }
 
@@ -915,7 +985,7 @@ func (p *OverviewPage) buildSignalPills(theme bt.Theme, snap *snapshot.Snapshot)
 		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d 0-EP Svc", snap.Network.Summary.ZeroEndpointServices)))
 	}
 	if snap.Events != nil && snap.Events.Summary.WarningCount > 0 && len(pills) < 3 {
-		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d Warn Evts", snap.Events.Summary.WarningCount)))
+		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d Warn", snap.Events.Summary.WarningCount)))
 	}
 	if s.AvgNodeCPUStallPct >= 5.0 {
 		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ CPU Stall %.1f%%", s.AvgNodeCPUStallPct)))
@@ -926,15 +996,26 @@ func (p *OverviewPage) buildSignalPills(theme bt.Theme, snap *snapshot.Snapshot)
 	return strings.Join(pills, theme.StyleFG(theme.Subtle).Render(" · "))
 }
 
-// renderInventoryRow pads plain label and count strings BEFORE applying ANSI styling
-// so adjacent rows align into crisp vertical columns.
-func (p *OverviewPage) renderInventoryRow(theme bt.Theme, label, counts string, ratio float64, barW int, col color.Color) string {
+// renderStatusRatioRow renders an aligned status row with a compact colorized
+// status glyph, count ratio, and muted percentage (no bulky bar blocks).
+func (p *OverviewPage) renderStatusRatioRow(theme bt.Theme, label, glyph, counts string, ratio float64, col color.Color) string {
 	pct := int(math.Round(ratio * 100))
-	lbl := theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-9s", label))
-	cnt := theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", counts))
-	bar := bt.RenderMeter(theme, ratio, barW, false, col)
-	pctStr := theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3d%%", pct))
-	return fmt.Sprintf(" %s %s %s %s", lbl, cnt, bar, pctStr)
+	lbl := theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", label))
+	dot := theme.StyleFG(col).Bold(true).Render(glyph)
+	cnt := theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%-11s", counts))
+	pctStr := theme.StyleFG(col).Render(fmt.Sprintf("%3d%%", pct))
+	return fmt.Sprintf(" %s %s %s %s", lbl, dot, cnt, pctStr)
+}
+
+func renderReadyFraction(theme bt.Theme, ready, total int) string {
+	txt := fmt.Sprintf("%d/%d", ready, total)
+	if total == 0 {
+		return theme.StyleFG(theme.Muted).Render(txt)
+	}
+	if ready < total {
+		return theme.StyleFG(theme.Warn).Bold(true).Render(txt)
+	}
+	return theme.StyleFG(theme.OK).Render(txt)
 }
 
 func choosePercentCeiling(peak, req float64, auto bool) float64 {
