@@ -930,8 +930,8 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 
 	// 3-column layout: Health & Signals | Fleet & Counts | Workloads & Storage.
 	avail := innerW - 6 // two " │ " dividers
-	w1 := avail * 34 / 100
-	w2 := avail * 37 / 100
+	w1 := avail * 33 / 100
+	w2 := avail * 34 / 100
 	w3 := avail - w1 - w2
 
 	col2 := []string{
@@ -944,19 +944,18 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 	dsText := renderReadyFraction(theme, s.DaemonSetsReady, s.DaemonSetsDesired)
 	col3 := []string{
 		fmt.Sprintf(" %s %s%s%s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Deploys")),
-			depText, sep,
-			theme.StyleFG(theme.Muted).Render("DS"), dsText,
+			theme.StyleFG(theme.Muted).Render("Deployments"), depText, sep,
+			theme.StyleFG(theme.Muted).Render("DaemonSets"), dsText,
 		),
-		fmt.Sprintf(" %s %s %d%s%s %d%s%s %d",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Batch")),
-			theme.StyleFG(theme.Muted).Render("STS"), s.StatefulSetsReady, sep,
+		fmt.Sprintf(" %s %d%s%s %d%s%s %d",
+			theme.StyleFG(theme.Muted).Render("StatefulSets"), s.StatefulSetsReady, sep,
 			theme.StyleFG(theme.Muted).Render("Jobs"), s.JobsCount, sep,
-			theme.StyleFG(theme.Muted).Render("Cron"), s.CronJobsCount,
+			theme.StyleFG(theme.Muted).Render("CronJobs"), s.CronJobsCount,
 		),
-		fmt.Sprintf(" %s %d PVs%s%d PVCs%s%d Vols",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Storage")),
-			s.PVCount, sep, s.PVCCount, sep, s.VolumesInUse,
+		fmt.Sprintf(" %s %d%s%s %d%s%s %d",
+			theme.StyleFG(theme.Muted).Render("PVs"), s.PVCount, sep,
+			theme.StyleFG(theme.Muted).Render("PVCs"), s.PVCCount, sep,
+			theme.StyleFG(theme.Muted).Render("Volumes"), s.VolumesInUse,
 		),
 	}
 
