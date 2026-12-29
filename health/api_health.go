@@ -51,12 +51,37 @@ type APIHealthTracker struct {
 	onTryReconnect func()                 // Trigger immediate health check
 }
 
+const (
+	// DefaultMaxRetries is the default number of automatic reconnect attempts
+	// before transitioning to APIDisconnected (shared by startup and mid-session).
+	DefaultMaxRetries = 5
+
+	// DefaultBaseBackoff is the initial exponential backoff delay (2s, 4s, 8s, 16s, 32s).
+	DefaultBaseBackoff = 2 * time.Second
+)
+
+// BackoffForAttempt returns the exponential backoff delay for a 1-based retry
+// attempt (base * 2^(attempt-1)).
+func BackoffForAttempt(base time.Duration, attempt int) time.Duration {
+	if base <= 0 {
+		base = DefaultBaseBackoff
+	}
+	if attempt < 1 {
+		attempt = 1
+	}
+	shift := attempt - 1
+	if shift > 10 {
+		shift = 10
+	}
+	return base * time.Duration(1<<shift)
+}
+
 // NewAPIHealthTracker creates a new health tracker with the given state change callback
 func NewAPIHealthTracker(onStateChange func(APIState, string)) *APIHealthTracker {
 	return &APIHealthTracker{
 		state:            APIHealthy,
-		maxRetries:       5,
-		baseBackoff:      2 * time.Second,
+		maxRetries:       DefaultMaxRetries,
+		baseBackoff:      DefaultBaseBackoff,
 		lastSuccessTime:  time.Now(),
 		onStateChange:    onStateChange,
 		requiredConsecOK: 3,                // Require 3 consecutive successful checks before declaring healthy
@@ -217,7 +242,7 @@ func (h *APIHealthTracker) scheduleRetry() {
 	}
 
 	// Calculate backoff: 2s, 4s, 8s, 16s, 32s
-	backoff := h.baseBackoff * time.Duration(1<<(h.retryCount-1))
+	backoff := BackoffForAttempt(h.baseBackoff, h.retryCount)
 
 	h.retryTimer = time.AfterFunc(backoff, func() {
 		h.mu.Lock()

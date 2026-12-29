@@ -795,3 +795,18 @@ func TestRootModel_StartupOfflineToastAndRecovery(t *testing.T) {
 		t.Fatalf("expected APIHealthy after recovery, got %v", m.apiState)
 	}
 }
+
+func TestApp_StartupExponentialBackoffSchedule(t *testing.T) {
+	want := []time.Duration{
+		2 * time.Second,
+		4 * time.Second,
+		8 * time.Second,
+		16 * time.Second,
+		32 * time.Second,
+	}
+	for i, w := range want {
+		if got := health.BackoffForAttempt(health.DefaultBaseBackoff, i+1); got != w {
+			t.Fatalf("BackoffForAttempt(2s, %d) = %v, want %v", i+1, got, w)
+		}
+	}
+}

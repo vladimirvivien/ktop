@@ -43,8 +43,10 @@ type Options struct {
 	Prefill        time.Duration
 	Animations     bool
 	DemoMode       bool
-	Connector      ConnectFunc
-	PollInterval   time.Duration
+	Connector          ConnectFunc
+	MaxStartupRetries  int           // defaults to health.DefaultMaxRetries (5)
+	StartupBaseBackoff time.Duration // defaults to health.DefaultBaseBackoff (2s: 2s, 4s, 8s, 16s, 32s)
+	PollInterval       time.Duration
 	WarmupTimeout  time.Duration
 	ShowAllColumns bool
 	NodeColumns    []string
@@ -87,6 +89,12 @@ func NewRunner(ctx context.Context, k8sC *k8s.Client, metricsSource metrics.Metr
 	}
 	if opts.WarmupTimeout <= 0 {
 		opts.WarmupTimeout = apprt.DefaultWarmupTimeout
+	}
+	if opts.MaxStartupRetries <= 0 {
+		opts.MaxStartupRetries = health.DefaultMaxRetries
+	}
+	if opts.StartupBaseBackoff <= 0 {
+		opts.StartupBaseBackoff = health.DefaultBaseBackoff
 	}
 	if opts.ColorMode == "" {
 		opts.ColorMode = string(itheme.ColorModeAuto)
@@ -271,20 +279,21 @@ func (a *App) triggerReconnect() {
 	}
 }
 
-var startupRetryDelays = [...]time.Duration{
-	2 * time.Second,
-	4 * time.Second,
-	6 * time.Second,
-	8 * time.Second,
-	10 * time.Second,
-}
-
 func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
-	maxAttempts := len(startupRetryDelays)
+	maxRetries := a.opts.MaxStartupRetries
+	if maxRetries <= 0 {
+		maxRetries = health.DefaultMaxRetries
+	}
+	baseBackoff := a.opts.StartupBaseBackoff
+	if baseBackoff <= 0 {
+		baseBackoff = health.DefaultBaseBackoff
+	}
 	hadFailure := false
 
 	for {
-		for attempt := 1; attempt <= maxAttempts; attempt++ {
+		// Initial attempt (0) plus maxRetries automatic retries with exponential
+		// backoff (2s, 4s, 8s, 16s, 32s), matching health.APIHealthTracker.
+		for attempt := 0; attempt <= maxRetries; attempt++ {
 			if ctx.Err() != nil {
 				return
 			}
@@ -344,11 +353,12 @@ func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
 			}
 			hadFailure = true
 
-			if attempt < maxAttempts {
-				delay := startupRetryDelays[attempt-1]
+			if attempt < maxRetries {
+				retryNum := attempt + 1
+				delay := health.BackoffForAttempt(baseBackoff, retryNum)
 				a.send(APIHealthMsg{
 					State:   health.APIUnhealthy,
-					Message: fmt.Sprintf("Waiting for Kubernetes API (attempt %d/%d)...", attempt, maxAttempts),
+					Message: fmt.Sprintf("Waiting for Kubernetes API · retry %d/%d in %s", retryNum, maxRetries, delay),
 				})
 				timer := time.NewTimer(delay)
 				select {
@@ -372,7 +382,7 @@ func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
 			})
 		}
 
-		// Exhausted retries (or failed authz): wait for manual 'R' retry or exit.
+		// Exhausted automatic retries (or failed authz): wait for manual 'R' retry or exit.
 		select {
 		case <-ctx.Done():
 			return

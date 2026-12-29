@@ -234,7 +234,7 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Level:      bt.ToastWarning,
 				Title:      "API Reconnecting",
 				Message:    msg.Message,
-				Hint:       "Waiting for API server · Esc to dismiss",
+				Hint:       "Press R to retry now · Esc to dismiss · q to quit",
 				Persistent: true,
 			}, 0)
 		case health.APIDisconnected:
@@ -383,7 +383,7 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			return m, tea.Quit
 		}
-		if (k == "R" || k == "r") && m.apiState == health.APIDisconnected && m.onReconnect != nil {
+		if (k == "R" || k == "r") && m.apiState != health.APIHealthy && m.onReconnect != nil {
 			m.onReconnect()
 			return m, nil
 		}
@@ -406,7 +406,7 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		case "q":
 			return m, tea.Quit
 		case "R", "r":
-			if m.apiState == health.APIDisconnected && m.onReconnect != nil {
+			if m.apiState != health.APIHealthy && m.onReconnect != nil {
 				m.onReconnect()
 			}
 			return m, nil
@@ -469,8 +469,8 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
-	// API disconnect reconnect shortcut.
-	if (k == "R" || k == "r") && m.apiState == health.APIDisconnected && m.onReconnect != nil {
+	// API disconnect/reconnecting manual retry shortcut.
+	if (k == "R" || k == "r") && m.apiState != health.APIHealthy && m.onReconnect != nil {
 		m.onReconnect()
 		return m, nil
 	}
@@ -914,7 +914,7 @@ func (m *RootModel) renderRightNote() string {
 
 func (m *RootModel) keyHints() []bt.KeyHint {
 	if m.toastShown {
-		if m.apiState == health.APIDisconnected {
+		if m.apiState != health.APIHealthy {
 			return []bt.KeyHint{
 				{Key: "R", Label: "retry"},
 				{Key: "esc", Label: "dismiss"},
