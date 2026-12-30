@@ -1071,7 +1071,7 @@ func TestRootModel_StartupToastMetricsServerFallbackAndNoneLock(t *testing.T) {
 	// 2. Metrics-server retry shows centered retry toast with spinner; Esc skips immediately.
 	m.Update(MetricsRetryMsg{Source: "metrics-server", Attempt: 1, MaxRetries: 3, Delay: 2 * time.Second})
 	retryView := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Metrics Server Unavailable", "retry 1/3 in 2s", "Press Esc or Enter to use metrics=none"} {
+	for _, want := range []string{"Metrics Server Unavailable", "retry 1/3 in 2s", "Press Esc or Enter to switch to metrics=none"} {
 		if !strings.Contains(retryView, want) {
 			t.Fatalf("expected %q in metrics-server retry toast", want)
 		}
@@ -1133,4 +1133,72 @@ func TestRootModel_StartupToastMetricsServerFallbackAndNoneLock(t *testing.T) {
 		t.Fatal("expected Node Inspector under metrics=none to show CPU Req and metrics disabled")
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+}
+
+func TestRootModel_MidSessionMetricsServerDisconnectAndDismiss(t *testing.T) {
+	var skipped atomic.Bool
+	hist := history.NewStore(history.DefaultMaxSamples)
+	_, base := NewDemoGenerator(hist)
+	liveSnap := base.Clone()
+	liveSnap.Cluster.MetricsSource = "metrics-server"
+
+	m := NewRootModel(RootConfig{
+		ThemePreset:        bt.ThemeDark,
+		ColorMode:          itheme.ColorModeTrueColor,
+		ClusterContext:     "minikube",
+		ClusterUser:        "minikube",
+		MetricsSource:      "metrics-server",
+		MetricsHealthy:     true,
+		Namespace:          "all",
+		Animations:         true,
+		History:            hist,
+		InitialSnap:        liveSnap,
+		OnSkipMetricsRetry: func() { skipped.Store(true) },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 130, Height: 38})
+
+	// Starts in charts mode with live metrics-server.
+	ov := m.pages[0].(*OverviewPage)
+	if ov.Mode() != "charts" {
+		t.Fatalf("expected initial Overview mode=charts for active metrics-server, got %q", ov.Mode())
+	}
+
+	// Mid-session metrics-server disconnect kicks off exponential backoff retry toast.
+	m.Update(MetricsRetryMsg{Source: "metrics-server", Attempt: 1, MaxRetries: 3, Delay: 2 * time.Second})
+	retryPlain := ansi.Strip(m.View().Content)
+	for _, want := range []string{"metrics-server (retrying)", "Metrics Server Unavailable", "retry 1/3 in 2s"} {
+		if !strings.Contains(retryPlain, want) {
+			t.Fatalf("expected %q during mid-session metrics-server retry", want)
+		}
+	}
+
+	// User dismisses retry modal with Esc -> immediately shows unavailable (none),
+	// locks Overview to tabular mode, and displays requested CPU(REQ)/MEM(REQ).
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !skipped.Load() {
+		t.Fatal("expected Esc dismissal during mid-session retry to signal skip")
+	}
+	if m.toastShown {
+		t.Fatal("expected Esc to close retry modal")
+	}
+	if ov.Mode() != "tables" {
+		t.Fatalf("expected Overview to switch immediately to tabular mode on dismiss, got %q", ov.Mode())
+	}
+	afterDismiss := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Metrics: unavailable (none)", "CPU(REQ)", "MEM(REQ)"} {
+		if !strings.Contains(afterDismiss, want) {
+			t.Fatalf("expected %q immediately after dismissing mid-session metrics-server retry modal", want)
+		}
+	}
+
+	// Silent fallback message from background goroutine keeps modal closed and tabular mode locked.
+	m.Update(MetricsFallbackMsg{Source: "metrics-server", Silent: true})
+	if m.toastShown {
+		t.Fatal("expected silent fallback message not to re-open dismissed modal")
+	}
+	// Even a stale in-flight snapshot carrying "metrics-server" must not revert Overview back to charts.
+	m.Update(SnapshotMsg{Snapshot: liveSnap})
+	if ov.Mode() != "tables" {
+		t.Fatalf("expected stale in-flight snapshot not to unlock Overview from tabular mode, got %q", ov.Mode())
+	}
 }

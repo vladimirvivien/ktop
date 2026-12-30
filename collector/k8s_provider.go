@@ -21,6 +21,7 @@ type WarmupWaiter interface {
 // K8sSnapshotProvider implements SnapshotProvider on top of *k8s.Client and
 // an optional metrics.MetricsSource.
 type K8sSnapshotProvider struct {
+	mu                sync.RWMutex
 	k8sC              *k8s.Client
 	metricsSource     metrics.MetricsSource
 	warmupTimeout     time.Duration
@@ -53,11 +54,30 @@ func (p *K8sSnapshotProvider) SetLifecycleContext(ctx context.Context) {
 	p.lifecycleCtx = ctx
 }
 
+// SetMetricsSource atomically updates the active metrics backend on both the
+// snapshot provider and the underlying Kubernetes controller (e.g. when falling
+// back to nil/none after metrics-server disconnects mid-session).
+func (p *K8sSnapshotProvider) SetMetricsSource(src metrics.MetricsSource) {
+	p.mu.Lock()
+	p.metricsSource = src
+	p.mu.Unlock()
+	if p.k8sC != nil {
+		p.k8sC.Controller().SetMetricsSource(src)
+	}
+}
+
+func (p *K8sSnapshotProvider) getMetricsSource() metrics.MetricsSource {
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	return p.metricsSource
+}
+
 // WaitReady starts Kubernetes informers and waits for core caches to sync, then
 // waits for metrics source warmup if supported.
 func (p *K8sSnapshotProvider) WaitReady(ctx context.Context) error {
 	ctrl := p.k8sC.Controller()
-	ctrl.SetMetricsSource(p.metricsSource)
+	src := p.getMetricsSource()
+	ctrl.SetMetricsSource(src)
 
 	syncTimeout := p.warmupTimeout
 	if syncTimeout <= 0 {
@@ -78,8 +98,8 @@ func (p *K8sSnapshotProvider) WaitReady(ctx context.Context) error {
 		return err
 	}
 
-	if !p.skipMetricsWarmup && p.metricsSource != nil {
-		if waiter, ok := p.metricsSource.(WarmupWaiter); ok {
+	if !p.skipMetricsWarmup && src != nil {
+		if waiter, ok := src.(WarmupWaiter); ok {
 			warmupCtx, warmupCancel := context.WithTimeout(ctx, syncTimeout)
 			err := waiter.WaitForWarmup(warmupCtx)
 			warmupCancel()
@@ -180,16 +200,18 @@ func (p *K8sSnapshotProvider) Capture(ctx context.Context) (*snapshot.Snapshot, 
 		devicesPtr = &devicesSnap
 	}
 
+	src := p.getMetricsSource()
+
 	var podMetrics []*metrics.PodMetrics
-	if p.metricsSource != nil {
-		pm, err := p.metricsSource.GetAllPodMetrics(ctx)
+	if src != nil {
+		pm, err := src.GetAllPodMetrics(ctx)
 		if err == nil {
 			podMetrics = pm
 		}
 	}
 
 	var podVolUsages map[string][]snapshot.PodVolumeUsageData
-	if vsp, ok := p.metricsSource.(metrics.VolumeStatsProvider); ok {
+	if vsp, ok := src.(metrics.VolumeStatsProvider); ok {
 		if volStats, err := vsp.GetAllVolumeStats(ctx); err == nil && len(volStats) > 0 {
 			if rawPods, err := ctrl.GetPodList(ctx); err == nil {
 				podVolUsages = make(map[string][]snapshot.PodVolumeUsageData)
@@ -229,7 +251,7 @@ func (p *K8sSnapshotProvider) Capture(ctx context.Context) (*snapshot.Snapshot, 
 	}
 
 	var podNetErrs map[string]metrics.NetworkErrorRates
-	if nep, ok := p.metricsSource.(metrics.NetworkErrorsProvider); ok {
+	if nep, ok := src.(metrics.NetworkErrorsProvider); ok {
 		podNetErrs = make(map[string]metrics.NetworkErrorRates)
 		for _, pm := range pods {
 			rates, err := nep.GetPodNetworkErrorRates(ctx, pm.Namespace, pm.Name)
@@ -243,8 +265,8 @@ func (p *K8sSnapshotProvider) Capture(ctx context.Context) (*snapshot.Snapshot, 
 	}
 
 	metricsSourceName := "none"
-	if p.metricsSource != nil {
-		if info := p.metricsSource.GetSourceInfo(); info.Type != "" {
+	if src != nil {
+		if info := src.GetSourceInfo(); info.Type != "" {
 			metricsSourceName = info.Type
 		}
 	}

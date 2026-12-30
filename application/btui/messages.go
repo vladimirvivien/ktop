@@ -59,10 +59,13 @@ type MetricsRetryMsg struct {
 }
 
 // MetricsFallbackMsg reports that a requested metrics backend was unavailable
-// after startup retries (or skipped by the user) and ktop fell back to none.
+// after retries (or skipped by the user) and ktop fell back to none.
+// When Silent is true (user already dismissed the retry modal), the UI switches
+// to unavailable/tabular mode without re-opening a second toast modal.
 type MetricsFallbackMsg struct {
 	Source  string
 	Message string
+	Silent  bool
 }
 
 // MetricsHealthMsg reports a debounced metrics backend health update.

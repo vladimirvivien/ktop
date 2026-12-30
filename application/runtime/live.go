@@ -174,6 +174,37 @@ func (r *LiveRuntime) TriggerRefresh() {
 	}
 }
 
+// SetMetricsSource atomically replaces (or disables when nil) the live
+// metrics backend and triggers an immediate snapshot refresh.
+func (r *LiveRuntime) SetMetricsSource(src metrics.MetricsSource) {
+	r.mu.Lock()
+	old := r.metricsSource
+	r.metricsSource = src
+	r.mu.Unlock()
+
+	if old != nil {
+		old.SetHealthCallback(nil)
+	}
+	if src != nil {
+		src.SetHealthCallback(r.metricsHealthCallback)
+	}
+	if setter, ok := r.provider.(interface{ SetMetricsSource(metrics.MetricsSource) }); ok {
+		setter.SetMetricsSource(src)
+	}
+	r.TriggerRefresh()
+}
+
+func (r *LiveRuntime) metricsHealthCallback(healthy bool, info metrics.SourceInfo) {
+	transition := r.debouncer.Update(healthy, r.IsAPIHealthy())
+	if r.opts.OnMetricsHealth != nil {
+		r.opts.OnMetricsHealth(MetricsHealthEvent{
+			Healthy:    healthy,
+			Transition: transition,
+			Info:       info,
+		})
+	}
+}
+
 // Stop cancels an active Run loop.
 func (r *LiveRuntime) Stop() {
 	r.mu.Lock()
@@ -201,18 +232,19 @@ func (r *LiveRuntime) Run(ctx context.Context) error {
 		r.mu.Unlock()
 	}()
 
-	if r.metricsSource != nil {
-		r.metricsSource.SetHealthCallback(func(healthy bool, info metrics.SourceInfo) {
-			transition := r.debouncer.Update(healthy, r.IsAPIHealthy())
-			if r.opts.OnMetricsHealth != nil {
-				r.opts.OnMetricsHealth(MetricsHealthEvent{
-					Healthy:    healthy,
-					Transition: transition,
-					Info:       info,
-				})
+	r.mu.Lock()
+	src := r.metricsSource
+	r.mu.Unlock()
+	if src != nil {
+		src.SetHealthCallback(r.metricsHealthCallback)
+		defer func() {
+			r.mu.Lock()
+			cur := r.metricsSource
+			r.mu.Unlock()
+			if cur != nil {
+				cur.SetHealthCallback(nil)
 			}
-		})
-		defer r.metricsSource.SetHealthCallback(nil)
+		}()
 	}
 
 	r.emitStatus("Syncing Kubernetes informers & warming metrics...", nil)

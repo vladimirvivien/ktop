@@ -90,13 +90,14 @@ type RootModel struct {
 	onReconnect        func()
 	onSkipMetricsRetry func()
 
-	toastID          int
-	toast            bt.ToastOpts
-	toastShown       bool
-	startupDismissed bool
-	escQuitPending   bool
-	metricsRetrying  bool
-	metricsRetryMsg  string
+	toastID            int
+	toast              bt.ToastOpts
+	toastShown         bool
+	startupDismissed   bool
+	escQuitPending     bool
+	metricsRetrying    bool
+	metricsRetryMsg    string
+	metricsUnavailable bool
 
 	mouseEnabled  bool
 	animating     bool
@@ -239,6 +240,9 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		m.metricsHealthy = msg.MetricsHealthy
 		m.metricsRetrying = false
+		if msg.MetricsHealthy {
+			m.metricsUnavailable = false
+		}
 		m.apiState = health.APIHealthy
 		return m, nil
 
@@ -251,7 +255,7 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			Level:      bt.ToastWarning,
 			Title:      "Metrics Server Unavailable",
 			Message:    m.metricsRetryMsg,
-			Hint:       "Press Esc or Enter to use metrics=none · q to quit",
+			Hint:       "Press Esc or Enter to switch to metrics=none · q to quit",
 			Spinner:    m.currentSpinner(),
 			Persistent: true,
 		}, 0)
@@ -263,9 +267,11 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case MetricsFallbackMsg:
 		m.metricsRetrying = false
-		m.metricsName = "none"
-		m.metricsHealthy = false
-		m.setMetricsDisabled(true)
+		m.applyMetricsUnavailable()
+		if msg.Silent {
+			m.toastShown = false
+			return m, nil
+		}
 		msgText := msg.Message
 		if msgText == "" {
 			msgText = fmt.Sprintf("%s unavailable — falling back to metrics=none (showing requests)", msg.Source)
@@ -319,6 +325,8 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch msg.Transition {
 		case apprt.MetricsTransitionConnected:
+			m.metricsRetrying = false
+			m.metricsUnavailable = false
 			return m, m.showToast(bt.ToastOpts{
 				Level:   bt.ToastSuccess,
 				Title:   "Metrics Connected",
@@ -461,6 +469,7 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 			}
 			if m.metricsRetrying && (k == "esc" || k == "enter") {
 				m.metricsRetrying = false
+				m.applyMetricsUnavailable()
 				m.toastShown = false
 				if m.onSkipMetricsRetry != nil {
 					m.onSkipMetricsRetry()
@@ -642,6 +651,7 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 	if m.toastShown {
 		if m.metricsRetrying {
 			m.metricsRetrying = false
+			m.applyMetricsUnavailable()
 			m.toastShown = false
 			if m.onSkipMetricsRetry != nil {
 				m.onSkipMetricsRetry()
@@ -724,7 +734,43 @@ func (m *RootModel) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd)
 	return m, nil
 }
 
+func (m *RootModel) applyMetricsUnavailable() {
+	m.metricsUnavailable = true
+	m.metricsName = "none"
+	m.metricsHealthy = false
+	m.setMetricsDisabled(true)
+	if m.snap != nil {
+		m.applySnapshot(stripUsageMetrics(m.snap), false)
+	}
+}
+
+func stripUsageMetrics(snap *snapshot.Snapshot) *snapshot.Snapshot {
+	if snap == nil {
+		return nil
+	}
+	cp := snap.Clone()
+	cp.Cluster.MetricsSource = "none"
+	cp.Summary.HasUsageCPU = false
+	cp.Summary.HasUsageMemory = false
+	cp.Summary.UsageCPUMillis = 0
+	cp.Summary.UsageMemoryBytes = 0
+	for i := range cp.Nodes {
+		cp.Nodes[i].HasUsageCPU = false
+		cp.Nodes[i].HasUsageMemory = false
+		cp.Nodes[i].UsageCPUMillis = 0
+		cp.Nodes[i].UsageMemoryBytes = 0
+	}
+	for i := range cp.Pods {
+		cp.Pods[i].UsageCPUMillis = 0
+		cp.Pods[i].UsageMemoryBytes = 0
+	}
+	return cp
+}
+
 func (m *RootModel) applySnapshot(snap *snapshot.Snapshot, animate bool) {
+	if m.metricsUnavailable && snap != nil && !strings.EqualFold(snap.Cluster.MetricsSource, "none") {
+		snap = stripUsageMetrics(snap)
+	}
 	m.snap = snap
 	if m.demoMode {
 		m.history.PushSnapshot(snap)
@@ -1024,7 +1070,13 @@ func (m *RootModel) infoHeaderOpts() bt.InfoHeaderOpts {
 			metricsOK = true
 		}
 	}
-	if metricsSrc == "" {
+	if m.metricsRetrying {
+		metricsSrc = "metrics-server (retrying)"
+		metricsOK = false
+	} else if m.metricsUnavailable {
+		metricsSrc = "unavailable (none)"
+		metricsOK = false
+	} else if metricsSrc == "" {
 		metricsSrc = "not connected"
 		metricsOK = false
 	}

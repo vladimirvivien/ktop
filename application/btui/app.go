@@ -72,15 +72,17 @@ type Options struct {
 type App struct {
 	opts Options
 
-	mu            sync.Mutex
-	k8sC          *k8s.Client
-	metricsSource metrics.MetricsSource
-	cleanup       func()
-	cancel        context.CancelFunc
-	prog          *tea.Program
-	live          *apprt.LiveRuntime
-	retryCh       chan struct{}
-	skipMetricsCh chan struct{}
+	mu                  sync.Mutex
+	runCtx              context.Context
+	k8sC                *k8s.Client
+	metricsSource       metrics.MetricsSource
+	metricsReconnecting bool
+	cleanup             func()
+	cancel              context.CancelFunc
+	prog                *tea.Program
+	live                *apprt.LiveRuntime
+	retryCh             chan struct{}
+	skipMetricsCh       chan struct{}
 }
 
 var _ application.Runner = (*App)(nil)
@@ -220,6 +222,7 @@ func (a *App) Run(ctx context.Context) error {
 	prog := tea.NewProgram(model, tea.WithContext(runCtx))
 
 	a.mu.Lock()
+	a.runCtx = runCtx
 	a.cancel = cancel
 	a.prog = prog
 	a.live = live
@@ -228,6 +231,7 @@ func (a *App) Run(ctx context.Context) error {
 		a.mu.Lock()
 		activeLive := a.live
 		cleanup := a.cleanup
+		a.runCtx = nil
 		a.cancel = nil
 		a.prog = nil
 		a.live = nil
@@ -271,12 +275,109 @@ func (a *App) newLiveRuntime(client *k8s.Client, metricsSource metrics.MetricsSo
 			a.send(APIHealthMsg{State: ev.State, Message: ev.Message})
 		},
 		OnMetricsHealth: func(ev apprt.MetricsHealthEvent) {
+			if ev.Transition == apprt.MetricsTransitionDisconnected && strings.EqualFold(ev.Info.Type, "metrics-server") {
+				a.startMetricsServerReconnect()
+				return
+			}
 			a.send(MetricsHealthMsg{
 				Healthy:    ev.Healthy,
 				Transition: ev.Transition,
 				Info:       ev.Info,
 			})
 		},
+	})
+}
+
+func (a *App) startMetricsServerReconnect() {
+	a.mu.Lock()
+	if a.metricsReconnecting || a.runCtx == nil || a.k8sC == nil {
+		a.mu.Unlock()
+		return
+	}
+	a.metricsReconnecting = true
+	ctx := a.runCtx
+	client := a.k8sC
+	live := a.live
+	a.mu.Unlock()
+
+	// Drain any stale skip token from startup.
+	select {
+	case <-a.skipMetricsCh:
+	default:
+	}
+
+	go a.runMetricsServerReconnect(ctx, client, live, 3, health.DefaultBaseBackoff)
+}
+
+func (a *App) runMetricsServerReconnect(
+	ctx context.Context,
+	client *k8s.Client,
+	live *apprt.LiveRuntime,
+	maxRetries int,
+	baseBackoff time.Duration,
+) {
+	defer func() {
+		a.mu.Lock()
+		a.metricsReconnecting = false
+		a.mu.Unlock()
+	}()
+
+	if maxRetries <= 0 {
+		maxRetries = 3
+	}
+	if baseBackoff <= 0 {
+		baseBackoff = health.DefaultBaseBackoff
+	}
+
+	skipped := false
+	for retry := 1; retry <= maxRetries; retry++ {
+		if ctx.Err() != nil {
+			return
+		}
+		delay := health.BackoffForAttempt(baseBackoff, retry)
+		a.send(MetricsRetryMsg{
+			Source:     "metrics-server",
+			Attempt:    retry,
+			MaxRetries: maxRetries,
+			Delay:      delay,
+		})
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return
+		case <-a.skipMetricsCh:
+			timer.Stop()
+			skipped = true
+		case <-timer.C:
+		}
+		if skipped {
+			break
+		}
+		if client != nil && client.ProbeMetricsAvailable(ctx) == nil {
+			a.send(MetricsHealthMsg{
+				Healthy:    true,
+				Transition: apprt.MetricsTransitionConnected,
+				Info:       metrics.SourceInfo{Type: "metrics-server"},
+			})
+			if live != nil {
+				live.TriggerRefresh()
+			}
+			return
+		}
+	}
+
+	// Retries exhausted or user dismissed modal -> switch live runtime to metrics=none.
+	a.mu.Lock()
+	a.metricsSource = nil
+	a.mu.Unlock()
+	if live != nil {
+		live.SetMetricsSource(nil)
+	}
+	a.send(MetricsFallbackMsg{
+		Source:  "metrics-server",
+		Message: "metrics-server unavailable — switched to metrics=none (showing requests)",
+		Silent:  skipped,
 	})
 }
 
