@@ -9,10 +9,12 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/charmbracelet/x/ansi"
+	apprt "github.com/vladimirvivien/ktop/application/runtime"
 	"github.com/vladimirvivien/ktop/health"
 	"github.com/vladimirvivien/ktop/internal/history"
 	"github.com/vladimirvivien/ktop/internal/snapshot"
 	itheme "github.com/vladimirvivien/ktop/internal/theme"
+	"github.com/vladimirvivien/ktop/metrics"
 	"github.com/vladimirvivien/ktop/ui/bt"
 )
 
@@ -1068,12 +1070,12 @@ func TestRootModel_StartupToastMetricsServerFallbackAndNoneLock(t *testing.T) {
 		}
 	}
 
-	// 2. Metrics-server retry shows centered retry toast with spinner; Esc skips immediately.
+	// 2. Metrics-server retry during startup updates the same unified "Starting ktop" toast with spinner; Esc skips immediately.
 	m.Update(MetricsRetryMsg{Source: "metrics-server", Attempt: 1, MaxRetries: 3, Delay: 2 * time.Second})
 	retryView := ansi.Strip(m.View().Content)
-	for _, want := range []string{"Metrics Server Unavailable", "retry 1/3 in 2s", "Press Esc or Enter to switch to metrics=none"} {
+	for _, want := range []string{"Starting ktop", "retry 1/3 in 2s", "Press Esc or Enter to switch to metrics=none"} {
 		if !strings.Contains(retryView, want) {
-			t.Fatalf("expected %q in metrics-server retry toast", want)
+			t.Fatalf("expected %q in unified startup metrics-server retry toast", want)
 		}
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
@@ -1161,6 +1163,17 @@ func TestRootModel_MidSessionMetricsServerDisconnectAndDismiss(t *testing.T) {
 	ov := m.pages[0].(*OverviewPage)
 	if ov.Mode() != "charts" {
 		t.Fatalf("expected initial Overview mode=charts for active metrics-server, got %q", ov.Mode())
+	}
+
+	// Initial startup MetricsTransitionConnected is absorbed into the unified
+	// startup toast (no separate "Metrics Connected" popup on normal launch).
+	m.Update(MetricsHealthMsg{
+		Healthy:    true,
+		Transition: apprt.MetricsTransitionConnected,
+		Info:       metrics.SourceInfo{Type: "metrics-server"},
+	})
+	if m.toastShown {
+		t.Fatal("expected normal initial startup MetricsTransitionConnected not to pop a second toast")
 	}
 
 	// Mid-session metrics-server disconnect kicks off exponential backoff retry toast.

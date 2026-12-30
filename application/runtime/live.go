@@ -247,7 +247,15 @@ func (r *LiveRuntime) Run(ctx context.Context) error {
 		}()
 	}
 
-	r.emitStatus("Syncing Kubernetes informers & warming metrics...", nil)
+	if src != nil {
+		if info := src.GetSourceInfo(); info.Type != "" {
+			r.emitStatus(fmt.Sprintf("Syncing cluster & connecting %s...", info.Type), nil)
+		} else {
+			r.emitStatus("Syncing cluster & connecting metrics...", nil)
+		}
+	} else {
+		r.emitStatus("Syncing Kubernetes informers...", nil)
+	}
 
 	// Bind informer watchers to the long-lived runCtx so they keep watching live
 	// cluster changes for the entire session, while still bounding initial readiness

@@ -577,7 +577,11 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			}, sli.Config{}))
 
 			if hooks.OnStatus != nil {
-				hooks.OnStatus("Connecting to metrics backend...")
+				if cfg.Source.Type != "" && cfg.Source.Type != "none" {
+					hooks.OnStatus(fmt.Sprintf("Syncing cluster & connecting %s...", cfg.Source.Type))
+				} else {
+					hooks.OnStatus("Syncing Kubernetes informers...")
+				}
 			}
 
 			var (

@@ -90,14 +90,15 @@ type RootModel struct {
 	onReconnect        func()
 	onSkipMetricsRetry func()
 
-	toastID            int
-	toast              bt.ToastOpts
-	toastShown         bool
-	startupDismissed   bool
-	escQuitPending     bool
-	metricsRetrying    bool
-	metricsRetryMsg    string
-	metricsUnavailable bool
+	toastID              int
+	toast                bt.ToastOpts
+	toastShown           bool
+	startupDismissed     bool
+	escQuitPending       bool
+	metricsRetrying      bool
+	metricsRetryMsg      string
+	metricsUnavailable   bool
+	metricsHadDisconnect bool
 
 	mouseEnabled  bool
 	animating     bool
@@ -248,12 +249,18 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case MetricsRetryMsg:
 		m.metricsRetrying = true
+		m.metricsHadDisconnect = true
 		m.metricsName = msg.Source
 		m.metricsHealthy = false
 		m.metricsRetryMsg = fmt.Sprintf("Waiting for %s · retry %d/%d in %s", msg.Source, msg.Attempt, msg.MaxRetries, msg.Delay)
+		title := "Metrics Server Unavailable"
+		if m.snap == nil {
+			// Combine startup syncing and metrics connection into one continuous startup toast.
+			title = "Starting ktop"
+		}
 		toastCmd := m.showToast(bt.ToastOpts{
 			Level:      bt.ToastWarning,
-			Title:      "Metrics Server Unavailable",
+			Title:      title,
 			Message:    m.metricsRetryMsg,
 			Hint:       "Press Esc or Enter to switch to metrics=none · q to quit",
 			Spinner:    m.currentSpinner(),
@@ -267,6 +274,7 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case MetricsFallbackMsg:
 		m.metricsRetrying = false
+		m.metricsHadDisconnect = true
 		m.applyMetricsUnavailable()
 		if msg.Silent {
 			m.toastShown = false
@@ -325,14 +333,23 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		switch msg.Transition {
 		case apprt.MetricsTransitionConnected:
+			wasDisconnected := m.metricsHadDisconnect || m.metricsRetrying || m.metricsUnavailable
 			m.metricsRetrying = false
 			m.metricsUnavailable = false
+			m.metricsHadDisconnect = false
+			// During initial startup, the unified startup toast already covers
+			// cluster sync + metrics connection; only show a separate confirmation
+			// toast when recovering from a prior disconnect or retry.
+			if !wasDisconnected || m.snap == nil {
+				return m, nil
+			}
 			return m, m.showToast(bt.ToastOpts{
 				Level:   bt.ToastSuccess,
 				Title:   "Metrics Connected",
 				Message: fmt.Sprintf("%s metrics active", msg.Info.Type),
 			}, 1500*time.Millisecond)
 		case apprt.MetricsTransitionDisconnected:
+			m.metricsHadDisconnect = true
 			return m, m.showToast(bt.ToastOpts{
 				Level:   bt.ToastError,
 				Title:   "Metrics Disconnected",
@@ -973,7 +990,11 @@ func (m *RootModel) activeToast() (bt.ToastOpts, bool) {
 	}
 	msg := m.statusText
 	if msg == "" {
-		msg = "Syncing Kubernetes informers & warming metrics..."
+		if m.metricsName != "" && !strings.EqualFold(m.metricsName, "none") {
+			msg = fmt.Sprintf("Syncing cluster & connecting %s...", m.metricsName)
+		} else {
+			msg = "Syncing Kubernetes informers..."
+		}
 	}
 	return bt.ToastOpts{
 		Level:      bt.ToastInfo,
