@@ -158,11 +158,7 @@ func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
 		refRow := -1
 		if opts.RefLineValue > 0 && opts.RefLineValue <= maxVal && plotH >= 2 {
 			refSY := subRows - 1 - int(math.Round((opts.RefLineValue/maxVal)*float64(subRows-1)))
-			candidate := clampInt(refSY/4, 0, plotH-1)
-			// Omit reference line when it lands directly on the bottom 0% x-axis row.
-			if candidate < plotH-1 {
-				refRow = candidate
-			}
+			refRow = clampInt(refSY/4, 0, plotH-1)
 		}
 		midRow := -1
 		if opts.ShowGrid && plotH >= 4 {
@@ -195,24 +191,15 @@ func RenderAreaChart(theme Theme, values []float64, opts AreaChartOpts) string {
 			rowStyle := theme.StyleFG(theme.ThermalColor(colorRatio))
 			for c := 0; c < plotW; c++ {
 				if r == refRow && refTag != "" && c == refTagStart {
-					allEmpty := true
-					for j := refTagStart; j < plotW; j++ {
-						if grid[r][j] != 0 {
-							allEmpty = false
-							break
-						}
-					}
-					if allEmpty {
-						row.WriteString(refStyle.Render(refTag))
-						break
-					}
+					row.WriteString(refStyle.Bold(true).Render(refTag))
+					break
 				}
-				if r == refRow && refTag != "" && c >= refTagStart && grid[r][c] == 0 {
-					row.WriteString(refStyle.Render(string(refTag[c-refTagStart])))
+				if r == refRow {
+					// Always render the horizontal reference line (both in open space above
+					// the mountain and slicing across filled cells when usage exceeds req).
+					row.WriteString(refStyle.Render("┄"))
 				} else if grid[r][c] != 0 {
 					row.WriteString(rowStyle.Render(string(0x2800 | grid[r][c])))
-				} else if r == refRow {
-					row.WriteString(refStyle.Render("┄"))
 				} else if r == midRow && c%2 == 0 {
 					row.WriteString(gridStyle.Render("·"))
 				} else {

@@ -1214,4 +1214,13 @@ func TestRootModel_MidSessionMetricsServerDisconnectAndDismiss(t *testing.T) {
 	if ov.Mode() != "tables" {
 		t.Fatalf("expected stale in-flight snapshot not to unlock Overview from tabular mode, got %q", ov.Mode())
 	}
+
+	// Verify thin hairline separator renders directly above the bottom footer keybar.
+	lines := strings.Split(ansi.Strip(m.View().Content), "\n")
+	if len(lines) != 38 {
+		t.Fatalf("got %d lines, want 38", len(lines))
+	}
+	if lines[len(lines)-2] != strings.Repeat("─", 130) {
+		t.Fatalf("expected thin horizontal separator directly above footer keybar, got %q", lines[len(lines)-2])
+	}
 }

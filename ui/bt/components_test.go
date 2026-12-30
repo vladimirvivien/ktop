@@ -187,7 +187,21 @@ func TestRenderTopBarToastAndTable_Geometry(t *testing.T) {
 		RefLineLabel:  "req 38%",
 	})
 	if !strings.Contains(ansi.Strip(area), "req 38%") {
-		t.Fatalf("expected inline RefLineLabel in RenderAreaChart")
+		t.Fatalf("expected inline RefLineLabel in RenderAreaChart above usage")
+	}
+
+	// Reference line must remain visible even when usage exceeds requests (e.g. Memory 41% vs req 17%).
+	areaBelow := RenderAreaChart(theme, []float64{40, 41, 42}, AreaChartOpts{
+		Width:         60,
+		Height:        8,
+		MaxValue:      50,
+		ColorScaleMax: 100,
+		RefLineValue:  17,
+		RefLineLabel:  "req 17%",
+	})
+	plainBelow := ansi.Strip(areaBelow)
+	if !strings.Contains(plainBelow, "req 17%") || !strings.Contains(plainBelow, "┄") {
+		t.Fatalf("expected RefLineLabel and dotted line even when usage exceeds RefLineValue, got:\n%s", plainBelow)
 	}
 
 	base := RenderPanel(theme, PanelOpts{Title: "Base", Width: 80, Height: 16}, "body")

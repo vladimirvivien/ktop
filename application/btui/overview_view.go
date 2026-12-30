@@ -658,36 +658,44 @@ func (p *OverviewPage) computeLayout(w, availH int) overviewLayout {
 		}
 	}
 
-	leftW := w / 2
-	rightW := w - leftW
+	const gapX = 1 // 1-column breathing space between paired side-by-side panels
+	leftW := (w - gapX) / 2
+	rightW := w - gapX - leftW
+	rightX := leftW + gapX
 
 	row1H := 5 // Exact 3 inner rows + 2 borders: zero clipping, maximum graph room
 	row2H := 7 // 5 inner rows + 2 borders: 1 compact header + 4 Hotspots rows / 4 PSI + 1 status row
 	remH := max(6, availH-row1H-row2H)
 
 	if p.hasNetDisk {
-		row3H := max(5, remH*58/100)
-		row4H := max(4, remH-row3H)
-		if row1H+row2H+row3H+row4H > availH {
-			row4H = max(4, availH-row1H-row2H-row3H)
+		gapY := 0
+		if remH >= 11 {
+			gapY = 1 // 1-row visual gap between CPU/Memory and Network/Disk panel sets
 		}
+		chartsH := max(9, remH-gapY)
+		row3H := max(5, chartsH*58/100)
+		row4H := max(4, chartsH-row3H)
+		if row1H+row2H+row3H+gapY+row4H > availH {
+			row4H = max(4, availH-row1H-row2H-row3H-gapY)
+		}
+		netY := row1H + row2H + row3H + gapY
 		return overviewLayout{
 			summaryRect: Rect{0, 0, w, row1H},
 			psiRect:     Rect{0, row1H, leftW, row2H},
-			hotRect:     Rect{leftW, row1H, rightW, row2H},
+			hotRect:     Rect{rightX, row1H, rightW, row2H},
 			cpuRect:     Rect{0, row1H + row2H, leftW, row3H},
-			memRect:     Rect{leftW, row1H + row2H, rightW, row3H},
-			netRect:     Rect{0, row1H + row2H + row3H, leftW, row4H},
-			diskRect:    Rect{leftW, row1H + row2H + row3H, rightW, row4H},
+			memRect:     Rect{rightX, row1H + row2H, rightW, row3H},
+			netRect:     Rect{0, netY, leftW, row4H},
+			diskRect:    Rect{rightX, netY, rightW, row4H},
 		}
 	}
 
 	return overviewLayout{
 		summaryRect: Rect{0, 0, w, row1H},
 		psiRect:     Rect{0, row1H, leftW, row2H},
-		hotRect:     Rect{leftW, row1H, rightW, row2H},
+		hotRect:     Rect{rightX, row1H, rightW, row2H},
 		cpuRect:     Rect{0, row1H + row2H, leftW, remH},
-		memRect:     Rect{leftW, row1H + row2H, rightW, remH},
+		memRect:     Rect{rightX, row1H + row2H, rightW, remH},
 	}
 }
 
@@ -719,20 +727,27 @@ func (p *OverviewPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, h
 		}, "\n")
 	}
 
+	joinPair := func(left, right string) string {
+		return lipgloss.JoinHorizontal(lipgloss.Top, left, " ", right)
+	}
+
 	rows := []string{
 		p.renderSummaryPanel(theme, lay.summaryRect.W, lay.summaryRect.H, snap),
-		lipgloss.JoinHorizontal(lipgloss.Top,
+		joinPair(
 			p.renderPSIPanel(theme, lay.psiRect.W, lay.psiRect.H, snap),
 			p.renderHotspotsPanel(theme, lay.hotRect.W, lay.hotRect.H),
 		),
-		lipgloss.JoinHorizontal(lipgloss.Top,
+		joinPair(
 			p.renderCPUPanel(theme, lay.cpuRect.W, lay.cpuRect.H, snap, series),
 			p.renderMemPanel(theme, lay.memRect.W, lay.memRect.H, snap, series),
 		),
 	}
 
 	if p.hasNetDisk && lay.netRect.H > 0 {
-		rows = append(rows, lipgloss.JoinHorizontal(lipgloss.Top,
+		if lay.netRect.Y > lay.cpuRect.Y+lay.cpuRect.H {
+			rows = append(rows, strings.Repeat(" ", w))
+		}
+		rows = append(rows, joinPair(
 			p.renderNetPanel(theme, lay.netRect.W, lay.netRect.H, snap, series),
 			p.renderDiskPanel(theme, lay.diskRect.W, lay.diskRect.H, snap, series),
 		))

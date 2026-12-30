@@ -722,7 +722,7 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 	}
 
 	// Delegate workspace body clicks below info header + tab bar.
-	bodyH := max(1, h-topChromeH-1)
+	bodyH := max(1, h-topChromeH-m.footerSepHeight(h)-1)
 	if msg.Y >= topChromeH && msg.Y < topChromeH+bodyH {
 		if page := m.activePage(); page != nil {
 			return m, page.HandleMouseClick(msg.X, msg.Y-topChromeH, w, bodyH)
@@ -742,7 +742,7 @@ func (m *RootModel) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd)
 	}
 
 	topChromeH := 1 + m.tabBarHeight(h)
-	bodyH := max(1, h-topChromeH-1)
+	bodyH := max(1, h-topChromeH-m.footerSepHeight(h)-1)
 	if msg.Y >= topChromeH && msg.Y < topChromeH+bodyH {
 		if page := m.activePage(); page != nil {
 			return m, page.HandleMouseWheel(msg.X, msg.Y-topChromeH, w, bodyH, up)
@@ -1053,13 +1053,29 @@ func (m *RootModel) tabBarHeight(h int) int {
 	return 1
 }
 
+func (m *RootModel) footerSepHeight(h int) int {
+	if h >= 12 {
+		return 1
+	}
+	return 0
+}
+
+func (m *RootModel) renderFooterRule(w int) string {
+	line := strings.Repeat("─", max(1, w))
+	if m.theme.Monochrome {
+		return line
+	}
+	return m.theme.StyleFG(m.theme.Border).Render(line)
+}
+
 func (m *RootModel) renderBase(w, h int) string {
 	tabH := m.tabBarHeight(h)
+	sepH := m.footerSepHeight(h)
 	infoBar := bt.RenderInfoHeader(m.theme, w, m.infoHeaderOpts())
 	tabBar := bt.RenderTabBar(m.theme, w, m.tabItems(), m.activeIdx, tabH == 3)
 	keyBar := bt.RenderKeyBar(m.theme, w, m.keyHints(), m.renderRightNote())
 
-	availH := max(1, h-1-tabH-1)
+	availH := max(1, h-1-tabH-sepH-1)
 
 	var body string
 	if page := m.activePage(); page != nil {
@@ -1070,6 +1086,9 @@ func (m *RootModel) renderBase(w, h int) string {
 		body = page.View(m.theme, w, availH, snap, m.history)
 	}
 
+	if sepH > 0 {
+		return infoBar + "\n" + tabBar + "\n" + normalizeBlockHeight(body, w, availH) + "\n" + m.renderFooterRule(w) + "\n" + keyBar
+	}
 	return infoBar + "\n" + tabBar + "\n" + normalizeBlockHeight(body, w, availH) + "\n" + keyBar
 }
 
