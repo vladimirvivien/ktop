@@ -591,7 +591,7 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			case "none":
 				metricsSourceName = "none"
 			case "metrics-server":
-				ok, skipped := waitForMetricsServer(connCtx, client.AssertMetricsAvailable, 3, health.DefaultBaseBackoff, hooks)
+				ok, skipped := waitForMetricsServer(connCtx, func() error { return client.ProbeMetricsAvailable(connCtx) }, 3, health.DefaultBaseBackoff, hooks)
 				if ok {
 					metricsSource = k8sMetrics.NewMetricsServerSource(client.Controller())
 					metricsSourceName = "metrics-server"
@@ -612,7 +612,7 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 					metricsSourceName = "prometheus"
 				} else if metricsSource != nil {
 					// Prometheus fell back to metrics-server; verify metrics-server availability.
-					ok, skipped := waitForMetricsServer(connCtx, client.AssertMetricsAvailable, 3, health.DefaultBaseBackoff, hooks)
+					ok, skipped := waitForMetricsServer(connCtx, func() error { return client.ProbeMetricsAvailable(connCtx) }, 3, health.DefaultBaseBackoff, hooks)
 					if ok {
 						metricsSourceName = "metrics-server"
 					} else {

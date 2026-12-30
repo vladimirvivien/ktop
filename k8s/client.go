@@ -176,28 +176,11 @@ func (k8s *Client) PSIVersionOK() bool {
 	return psi.ServerVersionOK(k8s.clusterVersion)
 }
 
-// AssertMetricsAvailable checks for available metrics server every 10th invocation.
-// Otherwise, it returns the last known registration state of metrics server.
-func (k8s *Client) AssertMetricsAvailable() error {
-	k8s.Lock()
-	defer k8s.Unlock()
-
-	if k8s.metricsAvailCount != 0 {
-		if k8s.metricsAvailCount%10 != 0 {
-			k8s.metricsAvailCount++
-		} else {
-			k8s.metricsAvailCount = 0
-		}
-		return nil
+func findMetricsGroup(groups *metav1.APIGroupList) (avail bool, metricsVer string) {
+	metricsVer = "v1beta1"
+	if groups == nil {
+		return false, metricsVer
 	}
-
-	groups, err := k8s.discoClient.ServerGroups()
-	if err != nil {
-		return err
-	}
-
-	avail := false
-	metricsVer := "v1beta1"
 	for _, group := range groups.Groups {
 		if group.Name == metricsapi.GroupName {
 			avail = true
@@ -214,6 +197,47 @@ func (k8s *Client) AssertMetricsAvailable() error {
 			break
 		}
 	}
+	return avail, metricsVer
+}
+
+// AssertMetricsAvailable checks for available metrics server every 10th invocation.
+// Otherwise, it returns the last known registration state of metrics server.
+// On a cache miss it invalidates the local discovery cache once so newly enabled
+// metrics-server installations are detected immediately instead of reading stale
+// ~/.kube/cache/discovery entries.
+func (k8s *Client) AssertMetricsAvailable() error {
+	k8s.Lock()
+	defer k8s.Unlock()
+
+	if k8s.metricsAvailCount != 0 {
+		if k8s.metricsAvailCount%10 != 0 {
+			k8s.metricsAvailCount++
+		} else {
+			k8s.metricsAvailCount = 0
+		}
+		return nil
+	}
+
+	if k8s.discoClient == nil {
+		return fmt.Errorf("metrics api not available")
+	}
+
+	groups, err := k8s.discoClient.ServerGroups()
+	if err != nil {
+		return err
+	}
+
+	avail, metricsVer := findMetricsGroup(groups)
+	if !avail {
+		// Stale ~/.kube/cache/discovery can omit a recently enabled metrics-server.
+		// Invalidate and re-query the live API server once before reporting unavailable.
+		k8s.discoClient.Invalidate()
+		groups, err = k8s.discoClient.ServerGroups()
+		if err != nil {
+			return err
+		}
+		avail, metricsVer = findMetricsGroup(groups)
+	}
 
 	if !avail {
 		return fmt.Errorf("metrics api not available")
@@ -222,6 +246,34 @@ func (k8s *Client) AssertMetricsAvailable() error {
 	k8s.metricsAPIVersion = metricsVer
 	k8s.metricsAvailCount++
 
+	return nil
+}
+
+// ProbeMetricsAvailable performs a fresh, live check that the metrics.k8s.io
+// API group is registered AND the metrics-server backend responds to requests.
+// RBAC 403 Forbidden responses still confirm that metrics-server is active.
+func (k8s *Client) ProbeMetricsAvailable(ctx context.Context) error {
+	k8s.Lock()
+	k8s.metricsAvailCount = 0
+	if k8s.discoClient != nil {
+		k8s.discoClient.Invalidate()
+	}
+	metricsClient := k8s.metricsClient
+	k8s.Unlock()
+
+	if err := k8s.AssertMetricsAvailable(); err != nil {
+		return err
+	}
+	if metricsClient == nil {
+		return nil
+	}
+
+	probeCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	_, err := metricsClient.MetricsV1beta1().NodeMetricses().List(probeCtx, metav1.ListOptions{Limit: 1})
+	if err != nil && !apierrors.IsForbidden(err) {
+		return fmt.Errorf("metrics-server unreachable: %w", err)
+	}
 	return nil
 }
 

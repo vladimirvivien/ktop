@@ -13,6 +13,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/version"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 )
@@ -250,4 +251,44 @@ func TestStartInformers(t *testing.T) {
 			t.Fatalf("StartInformers() error = %v, want context.DeadlineExceeded", err)
 		}
 	})
+}
+
+type stubCachedDiscovery struct {
+	discovery.CachedDiscoveryInterface
+	invalidated bool
+	staleGroups *metav1.APIGroupList
+	freshGroups *metav1.APIGroupList
+}
+
+func (s *stubCachedDiscovery) Fresh() bool { return s.invalidated }
+func (s *stubCachedDiscovery) Invalidate() { s.invalidated = true }
+func (s *stubCachedDiscovery) ServerGroups() (*metav1.APIGroupList, error) {
+	if s.invalidated {
+		return s.freshGroups, nil
+	}
+	return s.staleGroups, nil
+}
+
+func TestAssertMetricsAvailable_InvalidatesStaleDiscoveryCache(t *testing.T) {
+	disco := &stubCachedDiscovery{
+		staleGroups: &metav1.APIGroupList{},
+		freshGroups: &metav1.APIGroupList{
+			Groups: []metav1.APIGroup{
+				{
+					Name:             "metrics.k8s.io",
+					PreferredVersion: metav1.GroupVersionForDiscovery{Version: "v1beta1"},
+				},
+			},
+		},
+	}
+	c := &Client{discoClient: disco}
+	if err := c.AssertMetricsAvailable(); err != nil {
+		t.Fatalf("expected stale cache invalidation to find live metrics.k8s.io, got err: %v", err)
+	}
+	if !disco.invalidated {
+		t.Fatal("expected AssertMetricsAvailable to invalidate stale discovery cache on miss")
+	}
+	if got := c.MetricsAPIVersion(); got != "v1beta1" {
+		t.Fatalf("MetricsAPIVersion() = %q, want v1beta1", got)
+	}
 }
