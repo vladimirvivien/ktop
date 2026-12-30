@@ -1282,7 +1282,6 @@ func (p *OverviewPage) renderPSIPanel(theme bt.Theme, w, h int, snap *snapshot.S
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:      "Kernel Pressure (PSI & CFS)",
 		RightTitle: nodeLbl,
-		FooterLeft: "scale 0-25%",
 		Width:      w,
 		Height:     h,
 		Focused:    p.focus == focusPSI,
