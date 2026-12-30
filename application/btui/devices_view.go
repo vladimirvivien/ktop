@@ -382,7 +382,7 @@ func (p *DevicesPage) renderSummaryBar(theme bt.Theme, w, h int, snap *snapshot.
 		draLbl = fmt.Sprintf("%d slices", ds.DRASlices)
 	}
 
-	line := fmt.Sprintf(" %s %d/%d alloc · %s %s · %s %d bound / %s pend · %s %s · %s %d · %s %d",
+	line := fmt.Sprintf(" %s %d/%d allocated · %s %s · %s %d bound / %s pending · %s %s · %s %d · %s %d",
 		theme.StyleFG(theme.Muted).Render("Accelerators"),
 		ds.AcceleratorsAllocated, ds.AcceleratorsTotal,
 		theme.StyleFG(theme.Muted).Render("DRA"),
@@ -400,7 +400,7 @@ func (p *DevicesPage) renderSummaryBar(theme bt.Theme, w, h int, snap *snapshot.
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:      "Devices Summary",
-		RightTitle: fmt.Sprintf("%d/%d alloc", ds.AcceleratorsAllocated, ds.AcceleratorsTotal),
+		RightTitle: fmt.Sprintf("%d/%d allocated", ds.AcceleratorsAllocated, ds.AcceleratorsTotal),
 		Width:      w,
 		Height:     h,
 	}, line)

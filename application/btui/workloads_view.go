@@ -170,13 +170,13 @@ func (p *WorkloadsPage) handleAction(action bt.TableAction) tea.Cmd {
 }
 
 func (p *WorkloadsPage) paneRects(w, h int) [wlPaneCount]Rect {
-	sumH := 1
-	gridH := max(6, h-sumH)
+	sumH := 3
 	if p.expanded {
 		var rects [wlPaneCount]Rect
-		rects[p.focus] = Rect{0, sumH, w, gridH}
+		rects[p.focus] = Rect{0, 0, w, h}
 		return rects
 	}
+	gridH := max(6, h-sumH)
 
 	leftW := w / 2
 	rightW := w - leftW
@@ -224,11 +224,31 @@ func (p *WorkloadsPage) RenderOverlay(theme bt.Theme, w, h int) string {
 }
 
 func (p *WorkloadsPage) KeyHints() []bt.KeyHint {
+	tm := p.tables[p.focus]
+	if tm.IsPickerOpen() {
+		return []bt.KeyHint{
+			{Key: "space", Label: "toggle"},
+			{Key: "a/d", Label: "all/def"},
+			{Key: "↵", Label: "apply"},
+			{Key: "esc", Label: "close"},
+		}
+	}
+	if tm.IsEditing() {
+		return []bt.KeyHint{
+			{Key: "type", Label: "filter"},
+			{Key: "↵", Label: "apply"},
+			{Key: "esc", Label: "clear"},
+		}
+	}
+	expLbl := "expand"
+	if p.expanded {
+		expLbl = "restore"
+	}
 	return []bt.KeyHint{
 		{Key: "tab", Label: "pane"},
 		{Key: "n/c/m/s", Label: "sort"},
 		{Key: "/", Label: "filter"},
-		{Key: "x", Label: "expand"},
+		{Key: "x", Label: expLbl},
 		{Key: "y", Label: "copy"},
 		{Key: "↵", Label: "inspect"},
 	}
@@ -241,14 +261,13 @@ func (p *WorkloadsPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, 
 		p.syncRows()
 	}
 
-	summaryLine := p.renderSummaryBar(theme, w, snap)
 	rects := p.paneRects(w, h)
-
 	if p.expanded {
 		r := rects[p.focus]
-		return summaryLine + "\n" + p.renderPane(theme, p.focus, r.W, r.H)
+		return p.renderPane(theme, p.focus, r.W, r.H)
 	}
 
+	summaryPanel := p.renderSummaryBar(theme, w, 3, snap)
 	topRow := lipgloss.JoinHorizontal(lipgloss.Top,
 		p.renderPane(theme, wlDeployments, rects[wlDeployments].W, rects[wlDeployments].H),
 		p.renderPane(theme, wlStatefulSets, rects[wlStatefulSets].W, rects[wlStatefulSets].H),
@@ -257,26 +276,33 @@ func (p *WorkloadsPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, 
 		p.renderPane(theme, wlDaemonSets, rects[wlDaemonSets].W, rects[wlDaemonSets].H),
 		p.renderPane(theme, wlJobs, rects[wlJobs].W, rects[wlJobs].H),
 	)
-	return summaryLine + "\n" + topRow + "\n" + botRow
+	return summaryPanel + "\n" + topRow + "\n" + botRow
 }
 
-func (p *WorkloadsPage) renderSummaryBar(theme bt.Theme, w int, snap *snapshot.Snapshot) string {
+func (p *WorkloadsPage) renderSummaryBar(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
 	s := snap.Summary
+	depText := renderReadyFraction(theme, s.DeploymentsReady, s.DeploymentsTotal)
+	dsText := renderReadyFraction(theme, s.DaemonSetsReady, s.DaemonSetsDesired)
 	parts := []string{
-		fmt.Sprintf("%s %d/%d", theme.StyleFG(theme.Muted).Render("Deploys:"), s.DeploymentsReady, s.DeploymentsTotal),
-		fmt.Sprintf("%s %d", theme.StyleFG(theme.Muted).Render("STS Ready:"), s.StatefulSetsReady),
-		fmt.Sprintf("%s %d/%d", theme.StyleFG(theme.Muted).Render("DS:"), s.DaemonSetsReady, s.DaemonSetsDesired),
-		fmt.Sprintf("%s %d", theme.StyleFG(theme.Muted).Render("Jobs:"), s.JobsCount),
+		fmt.Sprintf("%s %s", theme.StyleFG(theme.Muted).Render("Deployments"), depText),
+		fmt.Sprintf("%s %d", theme.StyleFG(theme.Muted).Render("StatefulSets"), s.StatefulSetsReady),
+		fmt.Sprintf("%s %s", theme.StyleFG(theme.Muted).Render("DaemonSets"), dsText),
+		fmt.Sprintf("%s %d", theme.StyleFG(theme.Muted).Render("Jobs"), s.JobsCount),
+		fmt.Sprintf("%s %d", theme.StyleFG(theme.Muted).Render("CronJobs"), s.CronJobsCount),
 	}
 	if snap.Governance != nil && snap.Governance.Available {
 		parts = append(parts,
-			theme.StyleFG(theme.Accent).Render(fmt.Sprintf("HPAs:%d PDBs:%d", len(snap.Governance.HPAs), len(snap.Governance.PDBs))))
+			theme.StyleFG(theme.Accent).Render(fmt.Sprintf("HPAs %d · PDBs %d", len(snap.Governance.HPAs), len(snap.Governance.PDBs))))
 	}
 	if snap.Workloads != nil && !snap.Workloads.HasMetrics {
 		parts = append(parts, theme.StyleFG(theme.Warn).Render("CPU/MEM unavailable"))
 	}
 	sep := theme.StyleFG(theme.Subtle).Render(" · ")
-	return bt.FitLine(" "+strings.Join(parts, sep), w)
+	return bt.RenderPanel(theme, bt.PanelOpts{
+		Title:  "Workloads Summary",
+		Width:  w,
+		Height: h,
+	}, " "+strings.Join(parts, sep))
 }
 
 func (p *WorkloadsPage) renderPane(theme bt.Theme, pane workloadPane, w, h int) string {
@@ -286,6 +312,9 @@ func (p *WorkloadsPage) renderPane(theme bt.Theme, pane workloadPane, w, h int) 
 	if vis != tot {
 		title = fmt.Sprintf("%s (%d/%d)", workloadTitle(pane), vis, tot)
 	}
+	if tm.FilterQuery() != "" {
+		title += fmt.Sprintf(" [/%s]", tm.FilterQuery())
+	}
 	if p.expanded && p.focus == pane {
 		title += " [expanded]"
 	}
@@ -294,9 +323,14 @@ func (p *WorkloadsPage) renderPane(theme bt.Theme, pane workloadPane, w, h int) 
 	if !sortAsc {
 		arrow = "▼"
 	}
+	footerLeft := ""
+	if p.focus == pane && tm.IsEditing() && !tm.IsPickerOpen() {
+		footerLeft = "filter: /" + tm.FilterQuery() + "█"
+	}
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:      title,
 		RightTitle: fmt.Sprintf("%s %s", sortCol, arrow),
+		FooterLeft: footerLeft,
 		Width:      w,
 		Height:     h,
 		Focused:    p.focus == pane,

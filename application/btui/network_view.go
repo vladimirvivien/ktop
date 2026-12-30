@@ -296,24 +296,35 @@ func (p *NetworkPage) renderSummaryBar(theme bt.Theme, w, h int, snap *snapshot.
 		tx = snap.Summary.NetworkTxRateBytesPerS
 	}
 
-	line := fmt.Sprintf(" %s %d · %s %s · %s %d · %s %s %s · %s drops %s/s · errs %s/s",
-		theme.StyleFG(theme.Muted).Render("Services"),
-		ns.ServicesTotal,
-		theme.StyleFG(theme.Muted).Render("0-EP Alerts"),
-		theme.StyleFG(epColor).Bold(ns.ZeroEndpointServices > 0).Render(fmt.Sprintf("%d", ns.ZeroEndpointServices)),
-		theme.StyleFG(theme.Muted).Render("Ingresses"),
-		ns.IngressesTotal,
-		theme.StyleFG(theme.Muted).Render("Traffic"),
-		theme.StyleFG(theme.RxColor).Render("↓"+format.BytesRate(rx)),
-		theme.StyleFG(theme.TxColor).Render("↑"+format.BytesRate(tx)),
-		theme.StyleFG(theme.Muted).Render("Health"),
-		theme.StyleFG(errColor).Render(formatCompactRate(ns.DropsPerSec)),
-		theme.StyleFG(errColor).Render(formatCompactRate(ns.ErrorsPerSec)),
-	)
+	hasTraffic := ns.HasMetrics || rx > 0 || tx > 0 || strings.EqualFold(snap.Cluster.MetricsSource, "prometheus")
+	parts := []string{
+		fmt.Sprintf("%s %d", theme.StyleFG(theme.Muted).Render("Services"), ns.ServicesTotal),
+		fmt.Sprintf("%s %s",
+			theme.StyleFG(theme.Muted).Render("0-Endpoint"),
+			theme.StyleFG(epColor).Bold(ns.ZeroEndpointServices > 0).Render(fmt.Sprintf("%d", ns.ZeroEndpointServices))),
+		fmt.Sprintf("%s %d", theme.StyleFG(theme.Muted).Render("Ingresses"), ns.IngressesTotal),
+	}
+	rightTitle := ""
+	if hasTraffic {
+		parts = append(parts,
+			fmt.Sprintf("%s %s %s",
+				theme.StyleFG(theme.Muted).Render("Traffic"),
+				theme.StyleFG(theme.RxColor).Render("↓"+format.BytesRate(rx)),
+				theme.StyleFG(theme.TxColor).Render("↑"+format.BytesRate(tx))),
+			fmt.Sprintf("%s drops %s/s · errs %s/s",
+				theme.StyleFG(theme.Muted).Render("Health"),
+				theme.StyleFG(errColor).Render(formatCompactRate(ns.DropsPerSec)),
+				theme.StyleFG(errColor).Render(formatCompactRate(ns.ErrorsPerSec))),
+		)
+		rightTitle = fmt.Sprintf("↓%s · ↑%s", format.BytesRate(rx), format.BytesRate(tx))
+	} else {
+		parts = append(parts, theme.StyleFG(theme.Muted).Render("Traffic n/a (requires Prometheus)"))
+	}
+	line := " " + strings.Join(parts, theme.StyleFG(theme.Subtle).Render(" · "))
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
 		Title:      "Network Summary",
-		RightTitle: fmt.Sprintf("↓%s · ↑%s", format.BytesRate(rx), format.BytesRate(tx)),
+		RightTitle: rightTitle,
 		Width:      w,
 		Height:     h,
 	}, line)

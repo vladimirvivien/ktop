@@ -557,18 +557,30 @@ func (im *InspectorModal) renderNodeBody(theme bt.Theme, snap *snapshot.Snapshot
 		if len(n.Roles) > 0 {
 			roles = strings.Join(n.Roles, ",")
 		}
+		cpuLine := fmt.Sprintf(" %s %s (req %s)",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU")),
+			theme.StyleFG(theme.Muted).Render("n/a"), format.Cores(n.RequestedCPUMillis))
+		if n.HasUsageCPU || n.UsageCPUMillis > 0 {
+			cpuLine = fmt.Sprintf(" %s %s / %s cores (%.1f%%) · req %s",
+				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU")),
+				format.Cores(n.UsageCPUMillis), format.Cores(n.AllocatableCPUMillis), cpuPct, format.Cores(n.RequestedCPUMillis))
+		}
+		memLine := fmt.Sprintf(" %s %s (req %s)",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory")),
+			theme.StyleFG(theme.Muted).Render("n/a"), format.Bytes(n.RequestedMemoryBytes))
+		if n.HasUsageMemory || n.UsageMemoryBytes > 0 {
+			memLine = fmt.Sprintf(" %s %s / %s (%.1f%%) · req %s",
+				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory")),
+				format.Bytes(n.UsageMemoryBytes), format.Bytes(n.AllocatableMemoryBytes), memPct, format.Bytes(n.RequestedMemoryBytes))
+		}
 		lines := []string{
 			fmt.Sprintf(" %s  %s · Roles: %s · IP: %s · Age: %s · Pods: %d",
 				theme.StyleFG(theme.OK).Bold(true).Render("● "+n.Status),
 				theme.StyleFG(theme.Text).Bold(true).Render(n.Name),
 				roles, emptyDash(n.InternalIP), emptyDash(n.TimeSinceStart), n.PodsCount),
 			"",
-			fmt.Sprintf(" %s %s / %s cores (%.1f%%) · req %s",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU")),
-				format.Cores(n.UsageCPUMillis), format.Cores(n.AllocatableCPUMillis), cpuPct, format.Cores(n.RequestedCPUMillis)),
-			fmt.Sprintf(" %s %s / %s (%.1f%%) · req %s",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory")),
-				format.Bytes(n.UsageMemoryBytes), format.Bytes(n.AllocatableMemoryBytes), memPct, format.Bytes(n.RequestedMemoryBytes)),
+			cpuLine,
+			memLine,
 			fmt.Sprintf(" %s CPU %.1f%% · MEM %.1f%% · IO %.1f%%",
 				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "PSI Stalls")),
 				n.PSI.CPUStallPct, n.PSI.MemStallPct, n.PSI.IOStallPct),
@@ -621,8 +633,30 @@ func (im *InspectorModal) renderPodBody(theme bt.Theme, snap *snapshot.Snapshot,
 		if pod.ResizeStatus != "" {
 			lines = append(lines, fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Resize")), pod.ResizeStatus))
 		}
+		if pod.DisruptionReason != "" {
+			lines = append(lines, fmt.Sprintf(" %s %s",
+				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Disruption")),
+				theme.StyleFG(theme.Warn).Render(pod.DisruptionReason)))
+		}
 		if len(pod.ResourceClaims) > 0 {
 			lines = append(lines, fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "DRA Claims")), strings.Join(pod.ResourceClaims, ", ")))
+		}
+		if len(pod.VolumeUsages) > 0 {
+			var volParts []string
+			for _, v := range pod.VolumeUsages {
+				if v.HasUsage {
+					vc := theme.OK
+					if v.FillPct >= 95 {
+						vc = theme.Crit
+					} else if v.FillPct >= 85 {
+						vc = theme.Warn
+					}
+					volParts = append(volParts, fmt.Sprintf("%s %s", v.PVCName, theme.StyleFG(vc).Render(fmt.Sprintf("%.0f%%", v.FillPct))))
+				} else {
+					volParts = append(volParts, v.PVCName)
+				}
+			}
+			lines = append(lines, fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "PVCs")), strings.Join(volParts, " · ")))
 		}
 		if len(pod.FailingProbes) > 0 {
 			lines = append(lines, fmt.Sprintf(" %s %s",
@@ -644,13 +678,25 @@ func (im *InspectorModal) renderPodBody(theme bt.Theme, snap *snapshot.Snapshot,
 		}
 		rows := make([]bt.TableRow, 0, len(pod.Containers))
 		for _, c := range pod.Containers {
+			throtStr := fmt.Sprintf("%.1f%%", c.CPUThrottledPct)
+			if c.CPUThrottledPct >= 25 {
+				throtStr = theme.StyleFG(theme.Crit).Bold(true).Render(throtStr)
+			} else if c.CPUThrottledPct >= 10 {
+				throtStr = theme.StyleFG(theme.Warn).Render(throtStr)
+			}
+			rstStr := fmt.Sprintf("%d", c.RestartCount)
+			if c.RestartCount >= 5 {
+				rstStr = theme.StyleFG(theme.Crit).Bold(true).Render(rstStr)
+			} else if c.RestartCount > 0 {
+				rstStr = theme.StyleFG(theme.Warn).Render(rstStr)
+			}
 			rows = append(rows, bt.TableRow{
 				Cells: []string{
 					c.Name,
 					fmt.Sprintf("%dm", c.UsageCPUMillis),
 					format.Bytes(c.UsageMemBytes),
-					fmt.Sprintf("%.1f%%", c.CPUThrottledPct),
-					fmt.Sprintf("%d", c.RestartCount),
+					throtStr,
+					rstStr,
 				},
 			})
 		}
@@ -774,6 +820,13 @@ func (im *InspectorModal) workloadInfoLines(theme bt.Theme, snap *snapshot.Snaps
 				lines = append(lines, fmt.Sprintf(" %s %s (min %d / cur %d / des %d / max %d)",
 					theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "HPA")),
 					h.Name, h.MinReplicas, h.CurrentReplicas, h.DesiredReplicas, h.MaxReplicas))
+			}
+		}
+		for _, pdb := range snap.Governance.PDBs {
+			if pdb.Namespace == ns && strings.Contains(pdb.Name, name) {
+				lines = append(lines, fmt.Sprintf(" %s %s (%d/%d healthy · %d disruptions allowed)",
+					theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "PDB")),
+					pdb.Name, pdb.CurrentHealthy, pdb.DesiredHealthy, pdb.DisruptionsAllowed))
 			}
 		}
 	}

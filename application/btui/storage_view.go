@@ -295,21 +295,27 @@ func (p *StoragePage) renderSummaryBar(theme bt.Theme, w, h int, snap *snapshot.
 		pendColor = theme.Warn
 	}
 
-	line := fmt.Sprintf(" %s %s/%d bound (%s pend) · %s %d bound / %d avail / %d rel · %s %d · %s %s · %s R %s · W %s",
-		theme.StyleFG(theme.Muted).Render("PVCs"),
-		theme.StyleFG(theme.OK).Bold(true).Render(fmt.Sprintf("%d", st.PVCsBound)),
-		st.PVCsTotal,
-		theme.StyleFG(pendColor).Render(fmt.Sprintf("%d", st.PVCsPending)),
-		theme.StyleFG(theme.Muted).Render("PVs"),
-		st.PVsBound, st.PVsAvailable, st.PVsReleased,
-		theme.StyleFG(theme.Muted).Render("SC"),
-		st.StorageClasses,
-		theme.StyleFG(theme.Muted).Render("HighFill≥85%"),
-		theme.StyleFG(fillColor).Bold(st.HighFillCount > 0).Render(fmt.Sprintf("%d", st.HighFillCount)),
-		theme.StyleFG(theme.Muted).Render("Disk"),
-		format.BytesRate(st.DiskReadRateBytesPerS),
-		format.BytesRate(st.DiskWriteRateBytesPerS),
-	)
+	parts := []string{
+		fmt.Sprintf("%s %s/%d bound (%s pending)",
+			theme.StyleFG(theme.Muted).Render("PVCs"),
+			theme.StyleFG(theme.OK).Bold(true).Render(fmt.Sprintf("%d", st.PVCsBound)),
+			st.PVCsTotal,
+			theme.StyleFG(pendColor).Render(fmt.Sprintf("%d", st.PVCsPending))),
+		fmt.Sprintf("%s %d bound / %d available / %d released",
+			theme.StyleFG(theme.Muted).Render("PVs"),
+			st.PVsBound, st.PVsAvailable, st.PVsReleased),
+		fmt.Sprintf("%s %d", theme.StyleFG(theme.Muted).Render("Classes"), st.StorageClasses),
+		fmt.Sprintf("%s %s",
+			theme.StyleFG(theme.Muted).Render("HighFill ≥85%"),
+			theme.StyleFG(fillColor).Bold(st.HighFillCount > 0).Render(fmt.Sprintf("%d", st.HighFillCount))),
+	}
+	if strings.EqualFold(snap.Cluster.MetricsSource, "prometheus") || st.DiskReadRateBytesPerS > 0 || st.DiskWriteRateBytesPerS > 0 {
+		parts = append(parts, fmt.Sprintf("%s R %s · W %s",
+			theme.StyleFG(theme.Muted).Render("Disk"),
+			format.BytesRate(st.DiskReadRateBytesPerS),
+			format.BytesRate(st.DiskWriteRateBytesPerS)))
+	}
+	line := " " + strings.Join(parts, theme.StyleFG(theme.Subtle).Render(" · "))
 
 	right := fmt.Sprintf("%s / %s", format.Bytes(st.TotalUsedBytes), format.Bytes(st.TotalCapacityBytes))
 	if st.TotalCapacityBytes == 0 {

@@ -810,3 +810,210 @@ func TestApp_StartupExponentialBackoffSchedule(t *testing.T) {
 		}
 	}
 }
+
+func TestRootModel_BackendAndThemeMatrixDegradation(t *testing.T) {
+	themes := []struct {
+		name bt.ThemeName
+		mode itheme.ColorMode
+	}{
+		{bt.ThemeDark, itheme.ColorModeTrueColor},
+		{bt.ThemeLight, itheme.ColorModeTrueColor},
+		{bt.ThemeANSI, itheme.ColorMode16},
+		{bt.ThemeMonochrome, itheme.ColorModeNone},
+	}
+
+	backends := []struct {
+		name         string
+		metricsName  string
+		hasUsage     bool
+		hasNetDisk   bool
+		expectNoMet  bool
+		expectNetNA  bool
+		expectDiskNA bool
+	}{
+		{name: "prometheus", metricsName: "prometheus", hasUsage: true, hasNetDisk: true},
+		{name: "metrics-server", metricsName: "metrics-server", hasUsage: true, hasNetDisk: false, expectNetNA: true, expectDiskNA: true},
+		{name: "none", metricsName: "none", hasUsage: false, hasNetDisk: false, expectNoMet: true, expectNetNA: true, expectDiskNA: true},
+	}
+
+	const W, H = 120, 35
+	for _, be := range backends {
+		for _, th := range themes {
+			hist := history.NewStore(history.DefaultMaxSamples)
+			_, base := NewDemoGenerator(hist)
+			snap := base.Clone()
+			snap.Cluster.MetricsSource = be.metricsName
+			snap.Summary.HasUsageCPU = be.hasUsage
+			snap.Summary.HasUsageMemory = be.hasUsage
+			if !be.hasUsage {
+				snap.Summary.UsageCPUMillis = 0
+				snap.Summary.UsageMemoryBytes = 0
+				for i := range snap.Nodes {
+					snap.Nodes[i].HasUsageCPU = false
+					snap.Nodes[i].HasUsageMemory = false
+					snap.Nodes[i].UsageCPUMillis = 0
+					snap.Nodes[i].UsageMemoryBytes = 0
+				}
+			}
+			if !be.hasNetDisk {
+				snap.Summary.NetworkRxRateBytesPerS = 0
+				snap.Summary.NetworkTxRateBytesPerS = 0
+				snap.Summary.DiskReadRateBytesPerS = 0
+				snap.Summary.DiskWriteRateBytesPerS = 0
+				if snap.Storage != nil {
+					snap.Storage.Summary.DiskReadRateBytesPerS = 0
+					snap.Storage.Summary.DiskWriteRateBytesPerS = 0
+				}
+				if snap.Network != nil {
+					snap.Network.Summary.ClusterRxRateBytesPerS = 0
+					snap.Network.Summary.ClusterTxRateBytesPerS = 0
+					snap.Network.Summary.DropsPerSec = 0
+					snap.Network.Summary.ErrorsPerSec = 0
+					snap.Network.Summary.HasMetrics = false
+				}
+			}
+
+			m := NewRootModel(RootConfig{
+				ThemePreset: th.name,
+				ColorMode:   th.mode,
+				Namespace:   "all",
+				Animations:  false,
+				DemoMode:    true,
+				History:     hist,
+				InitialSnap: snap,
+			})
+			m.Update(tea.WindowSizeMsg{Width: W, Height: H})
+
+			for _, tabKey := range []string{"1", "2", "3", "4", "5", "6", "7", "8"} {
+				m.Update(tea.KeyPressMsg{Text: tabKey})
+				raw := m.View().Content
+				lines := strings.Split(raw, "\n")
+				if len(lines) != H {
+					t.Fatalf("backend=%s theme=%s tab=%s: got %d lines, want %d", be.name, th.name, tabKey, len(lines), H)
+				}
+				for i, line := range lines {
+					if w := lipgloss.Width(line); w != W {
+						t.Fatalf("backend=%s theme=%s tab=%s line %d width=%d, want %d", be.name, th.name, tabKey, i, w, W)
+					}
+				}
+				if th.mode == itheme.ColorModeNone && (strings.Contains(raw, "\x1b[38;") || strings.Contains(raw, "\x1b[48;")) {
+					t.Fatalf("backend=%s theme=%s tab=%s: emitted ANSI color escape under ColorModeNone", be.name, th.name, tabKey)
+				}
+
+				plain := ansi.Strip(raw)
+				switch tabKey {
+				case "2":
+					if be.expectNoMet && !strings.Contains(plain, "n/a (metrics disabled)") {
+						t.Fatalf("backend=%s tab=2: expected 'n/a (metrics disabled)' in Nodes Summary", be.name)
+					}
+				case "3":
+					if be.expectNoMet && !strings.Contains(plain, "n/a (metrics disabled)") {
+						t.Fatalf("backend=%s tab=3: expected 'n/a (metrics disabled)' in Pods Summary", be.name)
+					}
+				case "4":
+					if !strings.Contains(plain, "Workloads Summary") || !strings.Contains(plain, "Deployments") {
+						t.Fatalf("backend=%s tab=4: expected bordered Workloads Summary with full resource names", be.name)
+					}
+				case "5":
+					if be.expectDiskNA && strings.Contains(plain, "Disk R ") {
+						t.Fatalf("backend=%s tab=5: expected Disk R/W rates to be omitted when Prometheus is inactive", be.name)
+					}
+				case "6":
+					if be.expectNetNA && !strings.Contains(plain, "Traffic n/a (requires Prometheus)") {
+						t.Fatalf("backend=%s tab=6: expected 'Traffic n/a (requires Prometheus)' in Network Summary", be.name)
+					}
+				}
+			}
+
+			// Verify tabular Overview ('v') also maintains exact geometry across all backends and themes.
+			m.Update(tea.KeyPressMsg{Text: "1"})
+			m.Update(tea.KeyPressMsg{Text: "v"})
+			lines := strings.Split(m.View().Content, "\n")
+			if len(lines) != H {
+				t.Fatalf("backend=%s theme=%s tabular-overview: got %d lines, want %d", be.name, th.name, len(lines), H)
+			}
+		}
+	}
+}
+
+func TestRootModel_PolishDetails_NamespaceScopedPodsAndEnrichedInspectors(t *testing.T) {
+	hist := history.NewStore(history.DefaultMaxSamples)
+	_, base := NewDemoGenerator(hist)
+	snap := base.Clone()
+
+	// Ensure a pod has mounted volume usage + disruption reason, and a deployment has a matching PDB.
+	if len(snap.Pods) > 0 {
+		snap.Pods[0].DisruptionReason = "Evicted: node pressure"
+		snap.Pods[0].VolumeUsages = []snapshot.PodVolumeUsageData{
+			{PVCName: "data-pvc-0", UsedBytes: 9 * 1024 * 1024 * 1024, CapacityBytes: 10 * 1024 * 1024 * 1024, FillPct: 90.0, HasUsage: true},
+		}
+	}
+	if snap.Workloads != nil && len(snap.Workloads.Deployments) > 0 {
+		dep := snap.Workloads.Deployments[0]
+		if snap.Governance == nil {
+			snap.Governance = &snapshot.GovernanceData{Available: true}
+		}
+		snap.Governance.PDBs = append(snap.Governance.PDBs, snapshot.PDBData{
+			Namespace:          dep.Namespace,
+			Name:               dep.Name + "-pdb",
+			CurrentHealthy:     2,
+			DesiredHealthy:     2,
+			ExpectedPods:       2,
+			DisruptionsAllowed: 1,
+		})
+	}
+
+	m := NewRootModel(RootConfig{
+		ThemePreset: bt.ThemeDark,
+		ColorMode:   itheme.ColorModeTrueColor,
+		Namespace:   "all",
+		Animations:  false,
+		DemoMode:    true,
+		History:     hist,
+		InitialSnap: snap,
+	})
+	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+
+	// Scope to "kube-system" and check Pods Summary reflects only kube-system pods, not all cluster pods.
+	m.Update(tea.KeyPressMsg{Text: "3"})
+	allPlain := ansi.Strip(m.View().Content)
+	if !strings.Contains(allPlain, "Restarts") || !strings.Contains(allPlain, "Containers") {
+		t.Fatal("expected spelled-out Restarts and Containers labels in Pods Summary")
+	}
+	m.setNamespace("kube-system")
+	scopedPlain := ansi.Strip(m.View().Content)
+	if !strings.Contains(scopedPlain, "namespace kube-system") {
+		t.Fatal("expected Pods Summary scope to reflect active namespace kube-system")
+	}
+	if allPlain == scopedPlain {
+		t.Fatal("expected Pods Summary counts to update when scoped to kube-system")
+	}
+
+	// Open Pod Inspector for snap.Pods[0] and confirm Disruption + PVCs appear in [Info].
+	m.setNamespace("all")
+	pod0 := snap.Pods[0]
+	m.Update(OpenInspectorMsg{Target: InspectorTarget{Kind: InspectorPod, Namespace: pod0.Namespace, Name: pod0.Name}})
+	podView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Disruption", "Evicted: node pressure", "PVCs", "data-pvc-0", "90%"} {
+		if !strings.Contains(podView, want) {
+			t.Fatalf("expected %q in enriched Pod Inspector [Info]", want)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// Open Workload Inspector for snap.Workloads.Deployments[0] and confirm matching PDB appears in [Info].
+	if snap.Workloads != nil && len(snap.Workloads.Deployments) > 0 {
+		dep := snap.Workloads.Deployments[0]
+		m.Update(OpenInspectorMsg{Target: InspectorTarget{
+			Kind:         InspectorWorkload,
+			WorkloadKind: "Deployment",
+			Namespace:    dep.Namespace,
+			Name:         dep.Name,
+		}})
+		wrkView := ansi.Strip(m.View().Content)
+		if !strings.Contains(wrkView, dep.Name+"-pdb") {
+			t.Fatalf("expected matching PDB %q in Workload Inspector [Info]", dep.Name+"-pdb")
+		}
+		m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	}
+}

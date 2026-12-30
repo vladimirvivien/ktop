@@ -164,7 +164,7 @@ func (p *NodesPage) summaryHeight(bodyH int) int {
 	if p.expanded || bodyH < 12 {
 		return 0
 	}
-	return clampInt(bodyH/4, 5, 8)
+	return 5 // Exact 3 inner rows + 2 borders: zero wasted blank space
 }
 
 func (p *NodesPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
@@ -207,6 +207,13 @@ func (p *NodesPage) KeyHints() []bt.KeyHint {
 			{Key: "esc", Label: "close"},
 		}
 	}
+	if p.table.IsEditing() {
+		return []bt.KeyHint{
+			{Key: "type", Label: "filter"},
+			{Key: "↵", Label: "apply"},
+			{Key: "esc", Label: "clear"},
+		}
+	}
 	return []bt.KeyHint{
 		{Key: "n/s/c/m", Label: "sort"},
 		{Key: "/", Label: "filter"},
@@ -232,6 +239,9 @@ func (p *NodesPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *h
 	if vis != total {
 		title = fmt.Sprintf("Nodes (%d/%d)", vis, total)
 	}
+	if p.table.FilterQuery() != "" {
+		title += fmt.Sprintf(" [/%s]", p.table.FilterQuery())
+	}
 	if p.expanded {
 		title += " [expanded]"
 	}
@@ -241,9 +251,14 @@ func (p *NodesPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *h
 	if !sortAsc {
 		arrow = "▼"
 	}
+	footerLeft := ""
+	if p.table.IsEditing() && !p.table.IsPickerOpen() {
+		footerLeft = "filter: /" + p.table.FilterQuery() + "█"
+	}
 	listPanel := bt.RenderPanel(theme, bt.PanelOpts{
 		Title:       title,
 		RightTitle:  fmt.Sprintf("sort %s %s", sortCol, arrow),
+		FooterLeft:  footerLeft,
 		FooterRight: fmt.Sprintf("%d cols", len(p.table.VisibleColumnIDs())),
 		Width:       w,
 		Height:      listH,
@@ -278,10 +293,20 @@ func (p *NodesPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snaps
 		div = " │ "
 	}
 
-	barW := clampInt(min(leftW, rightW)-28, 8, 18)
+	barW := clampInt(min(leftW, rightW)-28, 8, 16)
 	readyPct := p.gReady.Value() * 100
 	cpuPct := p.gCPU.Value() * 100
 	memPct := p.gMem.Value() * 100
+
+	readyGlyph, readyCol := "●", theme.OK
+	switch {
+	case s.NodesCount == 0:
+		readyGlyph, readyCol = "○", theme.Muted
+	case s.NodesReady == 0:
+		readyGlyph, readyCol = "✕", theme.Crit
+	case s.NodesReady < s.NodesCount || pressured > 0:
+		readyGlyph, readyCol = "▲", theme.Warn
+	}
 
 	cordonStr := theme.StyleFG(theme.OK).Render("0")
 	if cordoned > 0 {
@@ -294,32 +319,45 @@ func (p *NodesPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snaps
 
 	left := []string{
 		fmt.Sprintf(" %s %s %s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "Ready")),
-			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-7s", fmt.Sprintf("%d/%d", s.NodesReady, s.NodesCount))),
-			bt.RenderMeter(theme, p.gReady.Value(), barW, false, theme.OK),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", readyPct))),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-9s", "Ready")),
+			theme.StyleFG(readyCol).Bold(true).Render(readyGlyph),
+			theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%d/%d", s.NodesReady, s.NodesCount)),
+			theme.StyleFG(readyCol).Render(fmt.Sprintf("(%.0f%%)", readyPct))),
 		fmt.Sprintf(" %s %s · %s %s · %s %d",
-			theme.StyleFG(theme.Muted).Render("Cordoned:"), cordonStr,
-			theme.StyleFG(theme.Muted).Render("Pressured:"), pressStr,
-			theme.StyleFG(theme.Muted).Render("Pods:"), s.PodsAvailable),
-		fmt.Sprintf(" %s CPU %.1f%% · MEM %.1f%% · IO %.1f%%",
-			theme.StyleFG(theme.Muted).Render("Avg PSI:"),
-			s.AvgNodeCPUStallPct, s.AvgNodeMemStallPct, s.AvgNodeIOStallPct),
+			theme.StyleFG(theme.Muted).Render("Cordoned"), cordonStr,
+			theme.StyleFG(theme.Muted).Render("Pressured"), pressStr,
+			theme.StyleFG(theme.Muted).Render("Pods"), s.PodsAvailable),
+		fmt.Sprintf(" %s CPU %.1f%% · MEM %.1f%% · IO %.1f%% · %d Images",
+			theme.StyleFG(theme.Muted).Render("Avg PSI"),
+			s.AvgNodeCPUStallPct, s.AvgNodeMemStallPct, s.AvgNodeIOStallPct, s.ImagesCount),
 	}
 
-	right := []string{
-		fmt.Sprintf(" %s %s %s %s",
+	cpuLine := fmt.Sprintf(" %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
+		theme.StyleFG(theme.Muted).Render("n/a (metrics disabled)"))
+	if s.HasUsageCPU || s.UsageCPUMillis > 0 {
+		cpuLine = fmt.Sprintf(" %s %s %s %s",
 			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
 			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.UsageCPUMillis)+"/"+format.Cores(s.AllocatableCPUMillis)+"c")),
 			bt.RenderMeter(theme, p.gCPU.Value(), barW, true, nil),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", cpuPct))),
-		fmt.Sprintf(" %s %s %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", cpuPct)))
+	}
+	memLine := fmt.Sprintf(" %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
+		theme.StyleFG(theme.Muted).Render("n/a (metrics disabled)"))
+	if s.HasUsageMemory || s.UsageMemoryBytes > 0 {
+		memLine = fmt.Sprintf(" %s %s %s %s",
 			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
 			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.UsageMemoryBytes)+"/"+format.Bytes(s.AllocatableMemoryBytes))),
 			bt.RenderMeter(theme, p.gMem.Value(), barW, true, nil),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", memPct))),
-		fmt.Sprintf(" %s CPU %sc · MEM %s · Vols %d",
-			theme.StyleFG(theme.Muted).Render("Requested:"),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", memPct)))
+	}
+
+	right := []string{
+		cpuLine,
+		memLine,
+		fmt.Sprintf(" %s CPU %sc · MEM %s · %d Volumes",
+			theme.StyleFG(theme.Muted).Render("Requested"),
 			format.Cores(s.RequestedCPUMillis), format.Bytes(s.RequestedMemoryBytes), s.VolumesInUse),
 	}
 
@@ -329,10 +367,9 @@ func (p *NodesPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snaps
 	}
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:      "Nodes Summary",
-		RightTitle: fmt.Sprintf("%d images · %d vols", s.ImagesCount, s.VolumesInUse),
-		Width:      w,
-		Height:     h,
+		Title:  "Nodes Summary",
+		Width:  w,
+		Height: h,
 	}, strings.Join(lines, "\n"))
 }
 

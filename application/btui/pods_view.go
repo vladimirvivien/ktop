@@ -171,7 +171,7 @@ func (p *PodsPage) summaryHeight(bodyH int) int {
 	if p.expanded || bodyH < 12 {
 		return 0
 	}
-	return clampInt(bodyH/4, 5, 8)
+	return 5 // Exact 3 inner rows + 2 borders: zero wasted blank space
 }
 
 func (p *PodsPage) HandleMouseClick(_, y, _, bodyH int) tea.Cmd {
@@ -214,6 +214,13 @@ func (p *PodsPage) KeyHints() []bt.KeyHint {
 			{Key: "esc", Label: "close"},
 		}
 	}
+	if p.table.IsEditing() {
+		return []bt.KeyHint{
+			{Key: "type", Label: "filter"},
+			{Key: "↵", Label: "apply"},
+			{Key: "esc", Label: "clear"},
+		}
+	}
 	return []bt.KeyHint{
 		{Key: "n/p/s/r/c/m", Label: "sort"},
 		{Key: "/", Label: "filter"},
@@ -239,6 +246,9 @@ func (p *PodsPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *hi
 	if vis != total {
 		title = fmt.Sprintf("Pods (%d/%d)", vis, total)
 	}
+	if p.table.FilterQuery() != "" {
+		title += fmt.Sprintf(" [/%s]", p.table.FilterQuery())
+	}
 	if p.expanded {
 		title += " [expanded]"
 	}
@@ -248,9 +258,14 @@ func (p *PodsPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *hi
 	if !sortAsc {
 		arrow = "▼"
 	}
+	footerLeft := ""
+	if p.table.IsEditing() && !p.table.IsPickerOpen() {
+		footerLeft = "filter: /" + p.table.FilterQuery() + "█"
+	}
 	listPanel := bt.RenderPanel(theme, bt.PanelOpts{
 		Title:       title,
 		RightTitle:  fmt.Sprintf("sort %s %s", sortCol, arrow),
+		FooterLeft:  footerLeft,
 		FooterRight: fmt.Sprintf("%d cols", len(p.table.VisibleColumnIDs())),
 		Width:       w,
 		Height:      listH,
@@ -265,8 +280,17 @@ func (p *PodsPage) View(theme bt.Theme, w, h int, snap *snapshot.Snapshot, _ *hi
 
 func (p *PodsPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snapshot) string {
 	s := snap.Summary
-	var running, pending, failed, crashLoop, throttled int
+	var scopedTotal, running, pending, failed, crashLoop, throttled, restarts, containers, probeFails int
 	for _, pod := range snap.Pods {
+		if !matchesNamespace(p.namespace, pod.Namespace) {
+			continue
+		}
+		scopedTotal++
+		restarts += pod.Restarts
+		containers += pod.TotalContainers
+		if len(pod.FailingProbes) > 0 {
+			probeFails++
+		}
 		switch pod.Status {
 		case "Running":
 			running++
@@ -292,7 +316,18 @@ func (p *PodsPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snapsh
 		div = " │ "
 	}
 
-	barW := clampInt(min(leftW, rightW)-28, 8, 18)
+	barW := clampInt(min(leftW, rightW)-28, 8, 16)
+	runGlyph, runCol := "●", theme.OK
+	switch {
+	case scopedTotal == 0:
+		runGlyph, runCol = "○", theme.Muted
+	case failed+crashLoop > 0 || s.OOMKillCount > 0:
+		runGlyph, runCol = "✕", theme.Crit
+	case running < scopedTotal || pending > 0 || probeFails > 0:
+		runGlyph, runCol = "▲", theme.Warn
+	}
+	runPct := safeRatio(float64(running), float64(scopedTotal)) * 100
+
 	failText := theme.StyleFG(theme.OK).Render("0")
 	if failed+crashLoop > 0 {
 		failText = theme.StyleFG(theme.Crit).Bold(true).Render(fmt.Sprintf("%d", failed+crashLoop))
@@ -301,37 +336,61 @@ func (p *PodsPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snapsh
 	if s.OOMKillCount > 0 {
 		oomText = theme.StyleFG(theme.Crit).Bold(true).Render(fmt.Sprintf("%d", s.OOMKillCount))
 	}
-
-	left := []string{
-		fmt.Sprintf(" %s %s %s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "Running")),
-			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-8s", fmt.Sprintf("%d/%d", running, len(snap.Pods)))),
-			bt.RenderMeter(theme, p.gRunning.Value(), barW, false, theme.Accent),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gRunning.Value()*100))),
-		fmt.Sprintf(" %s %d · %s %s · %s %s · %s %d",
-			theme.StyleFG(theme.Muted).Render("Pending:"), pending,
-			theme.StyleFG(theme.Muted).Render("Fail/CLB:"), failText,
-			theme.StyleFG(theme.Muted).Render("OOMs:"), oomText,
-			theme.StyleFG(theme.Muted).Render("Rst:"), s.ContainerRestarts),
-		fmt.Sprintf(" %s %d · %s %d · %s %d",
-			theme.StyleFG(theme.Muted).Render("Throttled(>=10%):"), throttled,
-			theme.StyleFG(theme.Muted).Render("ProbeFail:"), s.ProbeFailingPods,
-			theme.StyleFG(theme.Muted).Render("Ctrs:"), s.ContainerCount),
+	rstStyle := theme.StyleFG(theme.Muted)
+	if restarts >= 10 {
+		rstStyle = theme.StyleFG(theme.Crit).Bold(true)
+	} else if restarts > 0 {
+		rstStyle = theme.StyleFG(theme.Warn)
 	}
 
-	right := []string{
-		fmt.Sprintf(" %s %s %s %s",
+	left := []string{
+		fmt.Sprintf(" %s %s %s %s · %s %d",
+			theme.StyleFG(theme.Muted).Render("Running"),
+			theme.StyleFG(runCol).Bold(true).Render(runGlyph),
+			theme.StyleFG(theme.Text).Bold(true).Render(fmt.Sprintf("%d/%d", running, scopedTotal)),
+			theme.StyleFG(runCol).Render(fmt.Sprintf("(%.0f%%)", runPct)),
+			theme.StyleFG(theme.Muted).Render("Pending"), pending),
+		fmt.Sprintf(" %s %s · %s %s · %s %s",
+			theme.StyleFG(theme.Muted).Render("Failed"), failText,
+			theme.StyleFG(theme.Muted).Render("OOMs"), oomText,
+			theme.StyleFG(theme.Muted).Render("Restarts"), rstStyle.Render(fmt.Sprintf("%d", restarts))),
+		fmt.Sprintf(" %s %d · %s %d · %s %d",
+			theme.StyleFG(theme.Muted).Render("Throttled ≥10%"), throttled,
+			theme.StyleFG(theme.Muted).Render("ProbeFail"), probeFails,
+			theme.StyleFG(theme.Muted).Render("Containers"), containers),
+	}
+
+	cpuLine := fmt.Sprintf(" %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
+		theme.StyleFG(theme.Muted).Render("n/a (metrics disabled)"))
+	if s.HasUsageCPU || s.UsageCPUMillis > 0 {
+		cpuLine = fmt.Sprintf(" %s %s %s %s",
 			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
 			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.UsageCPUMillis)+"/"+format.Cores(s.RequestedCPUMillis)+"c")),
 			bt.RenderMeter(theme, p.gCPU.Value(), barW, true, nil),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gCPU.Value()*100))),
-		fmt.Sprintf(" %s %s %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gCPU.Value()*100)))
+	}
+	memLine := fmt.Sprintf(" %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
+		theme.StyleFG(theme.Muted).Render("n/a (metrics disabled)"))
+	if s.HasUsageMemory || s.UsageMemoryBytes > 0 {
+		memLine = fmt.Sprintf(" %s %s %s %s",
 			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
 			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.UsageMemoryBytes)+"/"+format.Bytes(s.RequestedMemoryBytes))),
 			bt.RenderMeter(theme, p.gMem.Value(), barW, true, nil),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gMem.Value()*100))),
-		fmt.Sprintf(" %s %d namespaces · Metrics: %s",
-			theme.StyleFG(theme.Muted).Render("Scope:"), s.Namespaces, emptyDash(snap.Cluster.MetricsSource)),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gMem.Value()*100)))
+	}
+	scopeLabel := fmt.Sprintf("%d namespaces", s.Namespaces)
+	if p.namespace != "" && p.namespace != "all" {
+		scopeLabel = "namespace " + p.namespace
+	}
+
+	right := []string{
+		cpuLine,
+		memLine,
+		fmt.Sprintf(" %s %s · %s %s",
+			theme.StyleFG(theme.Muted).Render("Scope"), scopeLabel,
+			theme.StyleFG(theme.Muted).Render("Metrics"), emptyDash(snap.Cluster.MetricsSource)),
 	}
 
 	lines := make([]string, len(left))
@@ -340,10 +399,9 @@ func (p *PodsPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snapsh
 	}
 
 	return bt.RenderPanel(theme, bt.PanelOpts{
-		Title:      "Pods Summary",
-		RightTitle: fmt.Sprintf("%d total", len(snap.Pods)),
-		Width:      w,
-		Height:     h,
+		Title:  "Pods Summary",
+		Width:  w,
+		Height: h,
 	}, strings.Join(lines, "\n"))
 }
 
