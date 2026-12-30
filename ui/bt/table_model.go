@@ -122,6 +122,16 @@ func (tm *TableModel) ShowAllColumns() {
 	}
 }
 
+// SetColumnTitle updates the display header label for the column matching id.
+func (tm *TableModel) SetColumnTitle(id, title string) {
+	for i := range tm.allCols {
+		if tm.allCols[i].ID == id {
+			tm.allCols[i].Title = title
+			return
+		}
+	}
+}
+
 // VisibleColumnIDs returns the currently visible column IDs in canonical order.
 func (tm *TableModel) VisibleColumnIDs() []string {
 	out := make([]string, 0, len(tm.allCols))

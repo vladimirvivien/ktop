@@ -94,6 +94,18 @@ func (p *NodesPage) HandleEscape() bool {
 	return false
 }
 
+func isMetricsDisabled(snap *snapshot.Snapshot) bool {
+	if snap == nil {
+		return false
+	}
+	if strings.EqualFold(snap.Cluster.MetricsSource, "none") {
+		return true
+	}
+	return !snap.Summary.HasUsageCPU && !snap.Summary.HasUsageMemory &&
+		snap.Summary.UsageCPUMillis == 0 && snap.Summary.UsageMemoryBytes == 0 &&
+		snap.Cluster.MetricsSource != ""
+}
+
 func (p *NodesPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, animate bool) {
 	p.lastSnap = snap
 	if snap == nil {
@@ -101,8 +113,16 @@ func (p *NodesPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, ani
 	}
 	s := snap.Summary
 	p.gReady.SetTarget(safeRatio(float64(s.NodesReady), float64(s.NodesCount)), animate)
-	p.gCPU.SetTarget(safeRatio(float64(s.UsageCPUMillis), float64(s.AllocatableCPUMillis)), animate)
-	p.gMem.SetTarget(safeRatio(float64(s.UsageMemoryBytes), float64(s.AllocatableMemoryBytes)), animate)
+	if isMetricsDisabled(snap) || (!s.HasUsageCPU && s.UsageCPUMillis == 0) {
+		p.gCPU.SetTarget(safeRatio(float64(s.RequestedCPUMillis), float64(s.AllocatableCPUMillis)), animate)
+	} else {
+		p.gCPU.SetTarget(safeRatio(float64(s.UsageCPUMillis), float64(s.AllocatableCPUMillis)), animate)
+	}
+	if isMetricsDisabled(snap) || (!s.HasUsageMemory && s.UsageMemoryBytes == 0) {
+		p.gMem.SetTarget(safeRatio(float64(s.RequestedMemoryBytes), float64(s.AllocatableMemoryBytes)), animate)
+	} else {
+		p.gMem.SetTarget(safeRatio(float64(s.UsageMemoryBytes), float64(s.AllocatableMemoryBytes)), animate)
+	}
 	p.syncRows()
 }
 
@@ -332,33 +352,50 @@ func (p *NodesPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snaps
 			s.AvgNodeCPUStallPct, s.AvgNodeMemStallPct, s.AvgNodeIOStallPct, s.ImagesCount),
 	}
 
-	cpuLine := fmt.Sprintf(" %s %s",
-		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
-		theme.StyleFG(theme.Muted).Render("n/a (metrics disabled)"))
-	if s.HasUsageCPU || s.UsageCPUMillis > 0 {
+	reqOnly := isMetricsDisabled(snap)
+	useReqCPU := reqOnly || (!s.HasUsageCPU && s.UsageCPUMillis == 0)
+	useReqMem := reqOnly || (!s.HasUsageMemory && s.UsageMemoryBytes == 0)
+
+	cpuLine := fmt.Sprintf(" %s %s %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "CPU")),
+		theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.UsageCPUMillis)+"/"+format.Cores(s.AllocatableCPUMillis)+"c")),
+		bt.RenderMeter(theme, p.gCPU.Value(), barW, true, nil),
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", cpuPct)))
+	if useReqCPU {
+		reqCPURatio := safeRatio(float64(s.RequestedCPUMillis), float64(s.AllocatableCPUMillis))
 		cpuLine = fmt.Sprintf(" %s %s %s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
-			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.UsageCPUMillis)+"/"+format.Cores(s.AllocatableCPUMillis)+"c")),
-			bt.RenderMeter(theme, p.gCPU.Value(), barW, true, nil),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", cpuPct)))
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "CPU Req")),
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.RequestedCPUMillis)+"/"+format.Cores(s.AllocatableCPUMillis)+"c")),
+			bt.RenderMeter(theme, reqCPURatio, barW, true, nil),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", reqCPURatio*100)))
 	}
-	memLine := fmt.Sprintf(" %s %s",
-		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
-		theme.StyleFG(theme.Muted).Render("n/a (metrics disabled)"))
-	if s.HasUsageMemory || s.UsageMemoryBytes > 0 {
+
+	memLine := fmt.Sprintf(" %s %s %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "MEM")),
+		theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.UsageMemoryBytes)+"/"+format.Bytes(s.AllocatableMemoryBytes))),
+		bt.RenderMeter(theme, p.gMem.Value(), barW, true, nil),
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", memPct)))
+	if useReqMem {
+		reqMemRatio := safeRatio(float64(s.RequestedMemoryBytes), float64(s.AllocatableMemoryBytes))
 		memLine = fmt.Sprintf(" %s %s %s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
-			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.UsageMemoryBytes)+"/"+format.Bytes(s.AllocatableMemoryBytes))),
-			bt.RenderMeter(theme, p.gMem.Value(), barW, true, nil),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", memPct)))
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "MEM Req")),
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.RequestedMemoryBytes)+"/"+format.Bytes(s.AllocatableMemoryBytes))),
+			bt.RenderMeter(theme, reqMemRatio, barW, true, nil),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", reqMemRatio*100)))
+	}
+
+	thirdRight := fmt.Sprintf(" %s CPU %sc · MEM %s · %d Volumes",
+		theme.StyleFG(theme.Muted).Render("Requested"),
+		format.Cores(s.RequestedCPUMillis), format.Bytes(s.RequestedMemoryBytes), s.VolumesInUse)
+	if useReqCPU && useReqMem {
+		thirdRight = fmt.Sprintf(" %s none (showing requested allocation) · %d Volumes",
+			theme.StyleFG(theme.Muted).Render("Metrics"), s.VolumesInUse)
 	}
 
 	right := []string{
 		cpuLine,
 		memLine,
-		fmt.Sprintf(" %s CPU %sc · MEM %s · %d Volumes",
-			theme.StyleFG(theme.Muted).Render("Requested"),
-			format.Cores(s.RequestedCPUMillis), format.Bytes(s.RequestedMemoryBytes), s.VolumesInUse),
+		thirdRight,
 	}
 
 	lines := make([]string, len(left))
@@ -390,6 +427,15 @@ func populateNodeTable(tm *bt.TableModel, snap *snapshot.Snapshot, theme bt.Them
 		return
 	}
 
+	reqOnly := isMetricsDisabled(snap)
+	if reqOnly {
+		tm.SetColumnTitle("CPU", "CPU(REQ)")
+		tm.SetColumnTitle("MEM", "MEM(REQ)")
+	} else {
+		tm.SetColumnTitle("CPU", "CPU")
+		tm.SetColumnTitle("MEM", "MEM")
+	}
+
 	nodes := make([]snapshot.NodeData, len(snap.Nodes))
 	copy(nodes, snap.Nodes)
 
@@ -415,9 +461,17 @@ func populateNodeTable(tm *bt.TableModel, snap *snapshot.Snapshot, theme bt.Them
 		case "DISK":
 			less = a.AllocatableStorageBytes < b.AllocatableStorageBytes
 		case "CPU":
-			less = a.UsageCPUMillis < b.UsageCPUMillis
+			if reqOnly {
+				less = a.RequestedCPUMillis < b.RequestedCPUMillis
+			} else {
+				less = a.UsageCPUMillis < b.UsageCPUMillis
+			}
 		case "MEM":
-			less = a.UsageMemoryBytes < b.UsageMemoryBytes
+			if reqOnly {
+				less = a.RequestedMemoryBytes < b.RequestedMemoryBytes
+			} else {
+				less = a.UsageMemoryBytes < b.UsageMemoryBytes
+			}
 		case "STALL":
 			less = maxPSIPct(a.PSI) < maxPSIPct(b.PSI)
 		default:
@@ -433,6 +487,8 @@ func populateNodeTable(tm *bt.TableModel, snap *snapshot.Snapshot, theme bt.Them
 	for i, n := range nodes {
 		cpuRatio := safeRatio(float64(n.UsageCPUMillis), float64(n.AllocatableCPUMillis))
 		memRatio := safeRatio(float64(n.UsageMemoryBytes), float64(n.AllocatableMemoryBytes))
+		reqCPURatio := safeRatio(float64(n.RequestedCPUMillis), float64(n.AllocatableCPUMillis))
+		reqMemRatio := safeRatio(float64(n.RequestedMemoryBytes), float64(n.AllocatableMemoryBytes))
 
 		nameCell := theme.StyleFG(theme.Text).Render(n.Name)
 		if n.Unschedulable {
@@ -451,13 +507,17 @@ func populateNodeTable(tm *bt.TableModel, snap *snapshot.Snapshot, theme bt.Them
 			pressCell = theme.StyleFG(theme.Crit).Bold(true).Render(strings.Join(n.Pressures, ","))
 		}
 
-		cpuCell := theme.StyleFG(theme.Muted).Render("n/a")
-		if n.HasUsageCPU || n.UsageCPUMillis > 0 {
+		var cpuCell string
+		if !reqOnly && (n.HasUsageCPU || n.UsageCPUMillis > 0) {
 			cpuCell = bt.RenderMeter(theme, cpuRatio, 6, true, nil) + " " + fmt.Sprintf("%3.0f%%", cpuRatio*100)
+		} else {
+			cpuCell = bt.RenderMeter(theme, reqCPURatio, 6, true, nil) + " " + fmt.Sprintf("%3.0f%%", reqCPURatio*100)
 		}
-		memCell := theme.StyleFG(theme.Muted).Render("n/a")
-		if n.HasUsageMemory || n.UsageMemoryBytes > 0 {
+		var memCell string
+		if !reqOnly && (n.HasUsageMemory || n.UsageMemoryBytes > 0) {
 			memCell = bt.RenderMeter(theme, memRatio, 6, true, nil) + " " + fmt.Sprintf("%3.0f%%", memRatio*100)
+		} else {
+			memCell = bt.RenderMeter(theme, reqMemRatio, 6, true, nil) + " " + fmt.Sprintf("%3.0f%%", reqMemRatio*100)
 		}
 
 		stallVal := maxPSIPct(n.PSI)

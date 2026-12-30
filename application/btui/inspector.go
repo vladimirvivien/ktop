@@ -557,18 +557,22 @@ func (im *InspectorModal) renderNodeBody(theme bt.Theme, snap *snapshot.Snapshot
 		if len(n.Roles) > 0 {
 			roles = strings.Join(n.Roles, ",")
 		}
-		cpuLine := fmt.Sprintf(" %s %s (req %s)",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU")),
-			theme.StyleFG(theme.Muted).Render("n/a"), format.Cores(n.RequestedCPUMillis))
-		if n.HasUsageCPU || n.UsageCPUMillis > 0 {
+		reqCPUPct := safeRatio(float64(n.RequestedCPUMillis), float64(n.AllocatableCPUMillis)) * 100
+		reqMemPct := safeRatio(float64(n.RequestedMemoryBytes), float64(n.AllocatableMemoryBytes)) * 100
+		cpuLine := fmt.Sprintf(" %s %s / %s cores requested (%.1f%%) · %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU Req")),
+			format.Cores(n.RequestedCPUMillis), format.Cores(n.AllocatableCPUMillis), reqCPUPct,
+			theme.StyleFG(theme.Muted).Render("metrics disabled"))
+		if !isMetricsDisabled(snap) && (n.HasUsageCPU || n.UsageCPUMillis > 0) {
 			cpuLine = fmt.Sprintf(" %s %s / %s cores (%.1f%%) · req %s",
 				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU")),
 				format.Cores(n.UsageCPUMillis), format.Cores(n.AllocatableCPUMillis), cpuPct, format.Cores(n.RequestedCPUMillis))
 		}
-		memLine := fmt.Sprintf(" %s %s (req %s)",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory")),
-			theme.StyleFG(theme.Muted).Render("n/a"), format.Bytes(n.RequestedMemoryBytes))
-		if n.HasUsageMemory || n.UsageMemoryBytes > 0 {
+		memLine := fmt.Sprintf(" %s %s / %s requested (%.1f%%) · %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory Req")),
+			format.Bytes(n.RequestedMemoryBytes), format.Bytes(n.AllocatableMemoryBytes), reqMemPct,
+			theme.StyleFG(theme.Muted).Render("metrics disabled"))
+		if !isMetricsDisabled(snap) && (n.HasUsageMemory || n.UsageMemoryBytes > 0) {
 			memLine = fmt.Sprintf(" %s %s / %s (%.1f%%) · req %s",
 				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory")),
 				format.Bytes(n.UsageMemoryBytes), format.Bytes(n.AllocatableMemoryBytes), memPct, format.Bytes(n.RequestedMemoryBytes))
@@ -614,18 +618,28 @@ func (im *InspectorModal) renderPodBody(theme bt.Theme, snap *snapshot.Snapshot,
 		if isUnhealthyPodStatus(pod.Status) {
 			col = theme.Crit
 		}
+		podCPULine := fmt.Sprintf(" %s %dm used / %dm req · Throttle %.1f%%",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU")),
+			pod.UsageCPUMillis, pod.RequestedCPUMillis, pod.CPUThrottledPct)
+		podMemLine := fmt.Sprintf(" %s %s used / %s req",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory")),
+			format.Bytes(pod.UsageMemoryBytes), format.Bytes(pod.RequestedMemoryBytes))
+		if isMetricsDisabled(snap) {
+			podCPULine = fmt.Sprintf(" %s %dm requested · %s",
+				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU Req")),
+				pod.RequestedCPUMillis, theme.StyleFG(theme.Muted).Render("metrics disabled"))
+			podMemLine = fmt.Sprintf(" %s %s requested · %s",
+				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory Req")),
+				format.Bytes(pod.RequestedMemoryBytes), theme.StyleFG(theme.Muted).Render("metrics disabled"))
+		}
 		lines := []string{
 			fmt.Sprintf(" %s · Node: %s · IP: %s · Age: %s · Ready: %d/%d · Restarts: %d",
 				theme.StyleFG(col).Bold(true).Render("● "+pod.Status),
 				emptyDash(pod.Node), emptyDash(pod.IP), emptyDash(pod.TimeSince),
 				pod.ReadyContainers, pod.TotalContainers, pod.Restarts),
 			"",
-			fmt.Sprintf(" %s %dm used / %dm req · Throttle %.1f%%",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU")),
-				pod.UsageCPUMillis, pod.RequestedCPUMillis, pod.CPUThrottledPct),
-			fmt.Sprintf(" %s %s used / %s req",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory")),
-				format.Bytes(pod.UsageMemoryBytes), format.Bytes(pod.RequestedMemoryBytes)),
+			podCPULine,
+			podMemLine,
 			fmt.Sprintf(" %s CPU %.1f%% · MEM %.1f%% · IO %.1f%%",
 				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "PSI Stalls")),
 				pod.PSI.CPUStallPct, pod.PSI.MemStallPct, pod.PSI.IOStallPct),

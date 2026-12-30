@@ -83,6 +83,7 @@ const (
 // - Classic Tabular (tables): Cluster Summary + stacked interactive Nodes and Pods tables
 type OverviewPage struct {
 	mode        overviewMode
+	metricsNone bool
 	windowIdx   int
 	nodeOverlay bool
 	autoScaleY  bool
@@ -179,6 +180,16 @@ func (p *OverviewPage) Mode() string {
 	return "charts"
 }
 
+// SetMetricsDisabled locks Overview into tabular mode when live metrics are
+// unavailable (metrics-source=none), disabling the 'v' charts toggle.
+func (p *OverviewPage) SetMetricsDisabled(disabled bool) {
+	p.metricsNone = disabled
+	if disabled {
+		p.mode = overviewTables
+		p.syncTables()
+	}
+}
+
 func (p *OverviewPage) activeOverviewTable() *bt.TableModel {
 	if p.tableFocus == ovTablePods {
 		return p.podTable
@@ -243,6 +254,12 @@ func (p *OverviewPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, 
 	}
 	p.lastSnap = snap
 	s := snap.Summary
+	if strings.EqualFold(snap.Cluster.MetricsSource, "none") {
+		p.metricsNone = true
+		p.mode = overviewTables
+	} else if snap.Cluster.MetricsSource != "" {
+		p.metricsNone = false
+	}
 	p.hasNetDisk = strings.EqualFold(snap.Cluster.MetricsSource, "prometheus") ||
 		s.NetworkRxRateBytesPerS > 0 || s.NetworkTxRateBytesPerS > 0 ||
 		s.DiskReadRateBytesPerS > 0 || s.DiskWriteRateBytesPerS > 0
@@ -330,6 +347,9 @@ func (p *OverviewPage) SnapAnimations() {
 
 func (p *OverviewPage) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	if !p.IsEditing() && (msg.String() == "v" || msg.String() == "V") {
+		if p.metricsNone {
+			return true, nil
+		}
 		if p.mode == overviewCharts {
 			p.mode = overviewTables
 			p.syncTables()
@@ -595,14 +615,18 @@ func (p *OverviewPage) KeyHints() []bt.KeyHint {
 		if p.tableExpanded {
 			expLbl = "restore"
 		}
-		return []bt.KeyHint{
-			{Key: "v", Label: "charts"},
-			{Key: "tab", Label: "pane"},
-			{Key: "/", Label: "filter"},
-			{Key: "=", Label: "cols"},
-			{Key: "x", Label: expLbl},
-			{Key: "↵", Label: "inspect"},
+		var hints []bt.KeyHint
+		if !p.metricsNone {
+			hints = append(hints, bt.KeyHint{Key: "v", Label: "charts"})
 		}
+		hints = append(hints,
+			bt.KeyHint{Key: "tab", Label: "pane"},
+			bt.KeyHint{Key: "/", Label: "filter"},
+			bt.KeyHint{Key: "=", Label: "cols"},
+			bt.KeyHint{Key: "x", Label: expLbl},
+			bt.KeyHint{Key: "↵", Label: "inspect"},
+		)
+		return hints
 	}
 	scaleLbl := "100%Y"
 	if p.autoScaleY {

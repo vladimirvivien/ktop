@@ -107,8 +107,16 @@ func (p *PodsPage) ApplySnapshot(snap *snapshot.Snapshot, _ *history.Store, anim
 	}
 	s := snap.Summary
 	p.gRunning.SetTarget(safeRatio(float64(s.PodsRunning), float64(max(s.PodsAvailable, len(snap.Pods)))), animate)
-	p.gCPU.SetTarget(safeRatio(float64(s.UsageCPUMillis), float64(s.AllocatableCPUMillis)), animate)
-	p.gMem.SetTarget(safeRatio(float64(s.UsageMemoryBytes), float64(s.AllocatableMemoryBytes)), animate)
+	if isMetricsDisabled(snap) || (!s.HasUsageCPU && s.UsageCPUMillis == 0) {
+		p.gCPU.SetTarget(safeRatio(float64(s.RequestedCPUMillis), float64(s.AllocatableCPUMillis)), animate)
+	} else {
+		p.gCPU.SetTarget(safeRatio(float64(s.UsageCPUMillis), float64(s.AllocatableCPUMillis)), animate)
+	}
+	if isMetricsDisabled(snap) || (!s.HasUsageMemory && s.UsageMemoryBytes == 0) {
+		p.gMem.SetTarget(safeRatio(float64(s.RequestedMemoryBytes), float64(s.AllocatableMemoryBytes)), animate)
+	} else {
+		p.gMem.SetTarget(safeRatio(float64(s.UsageMemoryBytes), float64(s.AllocatableMemoryBytes)), animate)
+	}
 	p.syncRows()
 }
 
@@ -360,29 +368,43 @@ func (p *PodsPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snapsh
 			theme.StyleFG(theme.Muted).Render("Containers"), containers),
 	}
 
-	cpuLine := fmt.Sprintf(" %s %s",
-		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
-		theme.StyleFG(theme.Muted).Render("n/a (metrics disabled)"))
-	if s.HasUsageCPU || s.UsageCPUMillis > 0 {
+	reqOnly := isMetricsDisabled(snap)
+	useReqCPU := reqOnly || (!s.HasUsageCPU && s.UsageCPUMillis == 0)
+	useReqMem := reqOnly || (!s.HasUsageMemory && s.UsageMemoryBytes == 0)
+
+	cpuLine := fmt.Sprintf(" %s %s %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "CPU")),
+		theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.UsageCPUMillis)+"/"+format.Cores(s.RequestedCPUMillis)+"c")),
+		bt.RenderMeter(theme, p.gCPU.Value(), barW, true, nil),
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gCPU.Value()*100)))
+	if useReqCPU {
+		reqCPURatio := safeRatio(float64(s.RequestedCPUMillis), float64(s.AllocatableCPUMillis))
 		cpuLine = fmt.Sprintf(" %s %s %s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "CPU")),
-			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.UsageCPUMillis)+"/"+format.Cores(s.RequestedCPUMillis)+"c")),
-			bt.RenderMeter(theme, p.gCPU.Value(), barW, true, nil),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gCPU.Value()*100)))
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "CPU Req")),
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Cores(s.RequestedCPUMillis)+"/"+format.Cores(s.AllocatableCPUMillis)+"c")),
+			bt.RenderMeter(theme, reqCPURatio, barW, true, nil),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", reqCPURatio*100)))
 	}
-	memLine := fmt.Sprintf(" %s %s",
-		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
-		theme.StyleFG(theme.Muted).Render("n/a (metrics disabled)"))
-	if s.HasUsageMemory || s.UsageMemoryBytes > 0 {
+	memLine := fmt.Sprintf(" %s %s %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "MEM")),
+		theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.UsageMemoryBytes)+"/"+format.Bytes(s.RequestedMemoryBytes))),
+		bt.RenderMeter(theme, p.gMem.Value(), barW, true, nil),
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gMem.Value()*100)))
+	if useReqMem {
+		reqMemRatio := safeRatio(float64(s.RequestedMemoryBytes), float64(s.AllocatableMemoryBytes))
 		memLine = fmt.Sprintf(" %s %s %s %s",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-6s", "MEM")),
-			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.UsageMemoryBytes)+"/"+format.Bytes(s.RequestedMemoryBytes))),
-			bt.RenderMeter(theme, p.gMem.Value(), barW, true, nil),
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", p.gMem.Value()*100)))
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-7s", "MEM Req")),
+			theme.StyleFG(theme.Text).Render(fmt.Sprintf("%-11s", format.Bytes(s.RequestedMemoryBytes)+"/"+format.Bytes(s.AllocatableMemoryBytes))),
+			bt.RenderMeter(theme, reqMemRatio, barW, true, nil),
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", reqMemRatio*100)))
 	}
 	scopeLabel := fmt.Sprintf("%d namespaces", s.Namespaces)
 	if p.namespace != "" && p.namespace != "all" {
 		scopeLabel = "namespace " + p.namespace
+	}
+	metricsLabel := emptyDash(snap.Cluster.MetricsSource)
+	if useReqCPU && useReqMem {
+		metricsLabel = "none (requests)"
 	}
 
 	right := []string{
@@ -390,7 +412,7 @@ func (p *PodsPage) renderSummary(theme bt.Theme, w, h int, snap *snapshot.Snapsh
 		memLine,
 		fmt.Sprintf(" %s %s · %s %s",
 			theme.StyleFG(theme.Muted).Render("Scope"), scopeLabel,
-			theme.StyleFG(theme.Muted).Render("Metrics"), emptyDash(snap.Cluster.MetricsSource)),
+			theme.StyleFG(theme.Muted).Render("Metrics"), metricsLabel),
 	}
 
 	lines := make([]string, len(left))
@@ -420,6 +442,15 @@ func populatePodTable(tm *bt.TableModel, snap *snapshot.Snapshot, namespace stri
 	if snap == nil {
 		tm.SetItems(nil)
 		return
+	}
+
+	reqOnly := isMetricsDisabled(snap)
+	if reqOnly {
+		tm.SetColumnTitle("CPU", "CPU(REQ)")
+		tm.SetColumnTitle("MEMORY", "MEM(REQ)")
+	} else {
+		tm.SetColumnTitle("CPU", "CPU")
+		tm.SetColumnTitle("MEMORY", "MEM")
 	}
 
 	nsFilter := strings.TrimSpace(namespace)
@@ -455,9 +486,17 @@ func populatePodTable(tm *bt.TableModel, snap *snapshot.Snapshot, namespace stri
 		case "NODE":
 			less = a.Node < b.Node
 		case "CPU":
-			less = a.UsageCPUMillis < b.UsageCPUMillis
+			if reqOnly {
+				less = a.RequestedCPUMillis < b.RequestedCPUMillis
+			} else {
+				less = a.UsageCPUMillis < b.UsageCPUMillis
+			}
 		case "MEMORY":
-			less = a.UsageMemoryBytes < b.UsageMemoryBytes
+			if reqOnly {
+				less = a.RequestedMemoryBytes < b.RequestedMemoryBytes
+			} else {
+				less = a.UsageMemoryBytes < b.UsageMemoryBytes
+			}
 		case "STALL":
 			less = maxPSIPct(a.PSI) < maxPSIPct(b.PSI)
 		case "THROTTLE":
@@ -507,6 +546,21 @@ func populatePodTable(tm *bt.TableModel, snap *snapshot.Snapshot, namespace stri
 			stallCell = theme.StyleFG(theme.Warn).Render(fmt.Sprintf("%.1f%%", stallVal))
 		}
 
+		cpuCell := fmt.Sprintf("%dm", pod.UsageCPUMillis)
+		memCell := format.Bytes(pod.UsageMemoryBytes)
+		if reqOnly {
+			if pod.RequestedCPUMillis > 0 {
+				cpuCell = fmt.Sprintf("%dm", pod.RequestedCPUMillis)
+			} else {
+				cpuCell = theme.StyleFG(theme.Muted).Render("—")
+			}
+			if pod.RequestedMemoryBytes > 0 {
+				memCell = format.Bytes(pod.RequestedMemoryBytes)
+			} else {
+				memCell = theme.StyleFG(theme.Muted).Render("—")
+			}
+		}
+
 		key := pod.Namespace + "/" + pod.Name
 		items[i] = bt.TableItem{
 			Key:      key,
@@ -524,8 +578,8 @@ func populatePodTable(tm *bt.TableModel, snap *snapshot.Snapshot, namespace stri
 				"VOLS":      fmt.Sprintf("%d", pod.Volumes),
 				"IP":        emptyDash(pod.IP),
 				"NODE":      emptyDash(pod.Node),
-				"CPU":       fmt.Sprintf("%dm", pod.UsageCPUMillis),
-				"MEMORY":    format.Bytes(pod.UsageMemoryBytes),
+				"CPU":       cpuCell,
+				"MEMORY":    memCell,
 				"STALL":     stallCell,
 				"THROTTLE":  throtCell,
 			},

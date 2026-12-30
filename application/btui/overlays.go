@@ -43,7 +43,7 @@ func RenderHelpModal(theme bt.Theme, screenW, screenH int) string {
 		row("? / F1", "Toggle this help overlay"),
 		row("R", "Retry Kubernetes API when offline"),
 		row("q / Ctrl+C", "Quit ktop immediately"),
-		row("Esc", "Close modal / clear filter / restore"),
+		row("Esc", "Back / Overview / double-Esc to quit"),
 		"",
 		sec("Overview ([1])"),
 		row("v", "Toggle Telemetry Wall ↔ Classic Tables"),

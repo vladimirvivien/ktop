@@ -20,6 +20,7 @@ import (
 	"github.com/vladimirvivien/ktop/application/tui"
 	"github.com/vladimirvivien/ktop/buildinfo"
 	"github.com/vladimirvivien/ktop/config"
+	"github.com/vladimirvivien/ktop/health"
 	"github.com/vladimirvivien/ktop/internal/logging"
 	"github.com/vladimirvivien/ktop/k8s"
 	"github.com/vladimirvivien/ktop/metrics"
@@ -195,6 +196,62 @@ func tryPrometheus(ctx context.Context, restConfig *rest.Config, cfg *promMetric
 		return nil, err
 	}
 	return source, nil
+}
+
+// waitForMetricsServer checks whether Kubernetes metrics-server is active,
+// retrying up to maxRetries times with exponential backoff (e.g. 2s, 4s, 8s).
+// Returns (true, false) if metrics-server became available, (false, true) if
+// the user skipped waiting via hooks.SkipMetrics, or (false, false) on timeout/exhaustion.
+func waitForMetricsServer(
+	ctx context.Context,
+	checkFn func() error,
+	maxRetries int,
+	baseBackoff time.Duration,
+	hooks btui.ConnectHooks,
+) (available bool, skipped bool) {
+	if checkFn == nil {
+		return false, false
+	}
+	if err := checkFn(); err == nil {
+		return true, false
+	} else {
+		slog.Warn("metrics-server unavailable on startup check", "error", err)
+	}
+
+	if maxRetries <= 0 {
+		maxRetries = 3
+	}
+	if baseBackoff <= 0 {
+		baseBackoff = health.DefaultBaseBackoff
+	}
+
+	for retry := 1; retry <= maxRetries; retry++ {
+		if ctx.Err() != nil {
+			return false, false
+		}
+		delay := health.BackoffForAttempt(baseBackoff, retry)
+		if hooks.OnMetricsRetry != nil {
+			hooks.OnMetricsRetry("metrics-server", retry, maxRetries, delay)
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return false, false
+		case <-hooks.SkipMetrics:
+			timer.Stop()
+			slog.Info("user skipped metrics-server startup retry; falling back to none")
+			return false, true
+		case <-timer.C:
+		}
+		if err := checkFn(); err == nil {
+			slog.Info("metrics-server became available after retry", "attempt", retry)
+			return true, false
+		} else {
+			slog.Warn("metrics-server retry failed", "attempt", retry, "max_retries", maxRetries, "error", err)
+		}
+	}
+	return false, false
 }
 
 // selectMetricsSource selects and initializes the metrics source.
@@ -486,7 +543,10 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			Components:     cfg.Prometheus.Components,
 		}
 
-		connector := func(connCtx context.Context) (*btui.ConnectResult, error) {
+		connector := func(connCtx context.Context, hooks btui.ConnectHooks) (*btui.ConnectResult, error) {
+			if hooks.OnStatus != nil {
+				hooks.OnStatus("Connecting to Kubernetes API...")
+			}
 			client, err := k8s.New(o.kubeFlags)
 			if err != nil {
 				slog.Warn("kubernetes API connection attempt failed", "error", err)
@@ -516,18 +576,69 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 				return names, nil
 			}, sli.Config{}))
 
-			metricsSource, promSource, err := selectMetricsSource(connCtx, cfg.Source.Type, client, promConfig, enableFallback, false)
-			if err != nil {
-				slog.Warn("metrics source unavailable during startup", "error", err)
+			if hooks.OnStatus != nil {
+				hooks.OnStatus("Connecting to metrics backend...")
 			}
+
+			var (
+				metricsSource      metrics.MetricsSource
+				promSource         *promMetrics.PromMetricsSource
+				metricsSourceName  string
+				metricsFallbackMsg string
+			)
+
+			switch cfg.Source.Type {
+			case "none":
+				metricsSourceName = "none"
+			case "metrics-server":
+				ok, skipped := waitForMetricsServer(connCtx, client.AssertMetricsAvailable, 3, health.DefaultBaseBackoff, hooks)
+				if ok {
+					metricsSource = k8sMetrics.NewMetricsServerSource(client.Controller())
+					metricsSourceName = "metrics-server"
+				} else {
+					metricsSourceName = "none"
+					if skipped {
+						metricsFallbackMsg = "Skipped metrics-server wait — using metrics=none (showing requests)"
+					} else {
+						metricsFallbackMsg = "metrics-server unavailable — falling back to metrics=none (showing requests)"
+					}
+				}
+			default: // prometheus (with optional fallback to metrics-server -> none)
+				metricsSource, promSource, err = selectMetricsSource(connCtx, cfg.Source.Type, client, promConfig, enableFallback, false)
+				if err != nil {
+					slog.Warn("metrics source unavailable during startup", "error", err)
+				}
+				if promSource != nil {
+					metricsSourceName = "prometheus"
+				} else if metricsSource != nil {
+					// Prometheus fell back to metrics-server; verify metrics-server availability.
+					ok, skipped := waitForMetricsServer(connCtx, client.AssertMetricsAvailable, 3, health.DefaultBaseBackoff, hooks)
+					if ok {
+						metricsSourceName = "metrics-server"
+					} else {
+						metricsSource = nil
+						metricsSourceName = "none"
+						if skipped {
+							metricsFallbackMsg = "Skipped metrics-server wait — using metrics=none (showing requests)"
+						} else {
+							metricsFallbackMsg = "metrics-server unavailable — falling back to metrics=none (showing requests)"
+						}
+					}
+				} else {
+					metricsSourceName = "none"
+				}
+			}
+
 			var cleanup func()
 			if promSource != nil {
 				cleanup = func() { _ = promSource.Stop() }
 			}
 			return &btui.ConnectResult{
-				Client:        client,
-				MetricsSource: metricsSource,
-				Cleanup:       cleanup,
+				Client:             client,
+				MetricsSource:      metricsSource,
+				MetricsSourceName:  metricsSourceName,
+				MetricsFallbackMsg: metricsFallbackMsg,
+				Cleanup:            cleanup,
 			}, nil
 		}
 
@@ -536,6 +647,7 @@ func (o *ktopCmdOptions) runKtop(c *cobra.Command, _ []string) error {
 			ColorMode:      o.colorMode,
 			InitialPage:    o.page,
 			OverviewMode:   o.overviewMode,
+			MetricsSource:  cfg.Source.Type,
 			Namespace:      nsLabel,
 			InitialContext: initialCtx,
 			InitialUser:    initialUser,

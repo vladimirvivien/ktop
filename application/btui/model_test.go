@@ -254,12 +254,12 @@ func TestOverviewPage_TriageOrderAndLeadingEdgeSpring(t *testing.T) {
 		t.Fatal("expected splash screen + spinner to be active during --prefill")
 	}
 	splashView := ansi.Strip(splashModel.View().Content)
-	if !strings.Contains(splashView, "Pre-filling chart telemetry") || !strings.Contains(splashView, splashSpinnerFrames[0]) {
-		t.Fatalf("expected prefill progress and spinner on splash screen, got:\n%s", splashView)
+	if !strings.Contains(splashView, "Pre-filling Telemetry") || !strings.Contains(splashView, "Cluster Summary") || !strings.Contains(splashView, splashSpinnerFrames[0]) {
+		t.Fatalf("expected full screen + centered prefill toast with spinner, got:\n%s", splashView)
 	}
 	splashModel.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if splashModel.inSplash() || splashModel.needsSpinner() {
-		t.Fatal("expected Enter to skip --prefill splash immediately and stop spinner")
+		t.Fatal("expected Enter to skip --prefill toast immediately and stop spinner")
 	}
 
 	// Trigger a large CPU jump and verify harmonica leading-edge animation activates and settles.
@@ -677,12 +677,34 @@ func TestOverviewTabularModeAndConsistencyAudit(t *testing.T) {
 		t.Fatal("expected second F1 to close Help modal")
 	}
 
-	// Esc NEVER quits ktop; only 'q' / Ctrl+C quit.
-	_, escCmd1 := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	_, escCmd2 := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
-	if escCmd1 != nil || escCmd2 != nil {
-		t.Fatal("expected Esc never to emit tea.Quit (quit is standardized on 'q')")
+	// Esc stack behavior: from [3] Pods, Esc jumps back to [1] Overview;
+	// at bottom of stack ([1] Overview), first Esc shows quit prompt toast and second Esc quits.
+	_, escBack := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if escBack != nil || m.activeIdx != 0 {
+		t.Fatalf("expected Esc on [3] Pods to jump back to [1] Overview without quitting, activeIdx=%d", m.activeIdx)
 	}
+	_, escFirst := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !m.escQuitPending || !m.toastShown || !strings.Contains(ansi.Strip(m.View().Content), "Press Esc again to quit") {
+		t.Fatal("expected first Esc at Overview to display 'Press Esc again to quit' toast")
+	}
+	if escFirst == nil {
+		t.Fatal("expected first Esc quit prompt toast to schedule TTL expiry tick")
+	}
+	// Pressing another key (e.g. '2') cancels double-Esc quit prompt and switches tab.
+	m.Update(tea.KeyPressMsg{Text: "2"})
+	if m.escQuitPending || m.activeIdx != 1 {
+		t.Fatalf("expected non-Esc key to cancel quit prompt and navigate to tab 2, escQuitPending=%v activeIdx=%d", m.escQuitPending, m.activeIdx)
+	}
+	// Esc back to Overview, then double-Esc quits immediately.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	_, escQuit := m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if escQuit == nil {
+		t.Fatal("expected second Esc at bottom of stack to emit tea.Quit")
+	}
+	// Clear pending state for subsequent toast checks.
+	m.escQuitPending = false
+	m.toastShown = false
 	_, qCmd := m.Update(tea.KeyPressMsg{Text: "q"})
 	if qCmd == nil {
 		t.Fatal("expected 'q' to emit tea.Quit")
@@ -902,13 +924,19 @@ func TestRootModel_BackendAndThemeMatrixDegradation(t *testing.T) {
 
 				plain := ansi.Strip(raw)
 				switch tabKey {
+				case "1":
+					if be.expectNoMet {
+						if !strings.Contains(plain, "CPU(REQ)") || !strings.Contains(plain, "MEM(REQ)") {
+							t.Fatalf("backend=%s tab=1: expected Overview locked to tabular view with CPU(REQ)/MEM(REQ)", be.name)
+						}
+					}
 				case "2":
-					if be.expectNoMet && !strings.Contains(plain, "n/a (metrics disabled)") {
-						t.Fatalf("backend=%s tab=2: expected 'n/a (metrics disabled)' in Nodes Summary", be.name)
+					if be.expectNoMet && (!strings.Contains(plain, "CPU Req") || !strings.Contains(plain, "CPU(REQ)")) {
+						t.Fatalf("backend=%s tab=2: expected requested resource allocation in Nodes Summary & table", be.name)
 					}
 				case "3":
-					if be.expectNoMet && !strings.Contains(plain, "n/a (metrics disabled)") {
-						t.Fatalf("backend=%s tab=3: expected 'n/a (metrics disabled)' in Pods Summary", be.name)
+					if be.expectNoMet && (!strings.Contains(plain, "CPU Req") || !strings.Contains(plain, "MEM(REQ)")) {
+						t.Fatalf("backend=%s tab=3: expected requested resource allocation in Pods Summary & table", be.name)
 					}
 				case "4":
 					if !strings.Contains(plain, "Workloads Summary") || !strings.Contains(plain, "Deployments") {
@@ -1016,4 +1044,93 @@ func TestRootModel_PolishDetails_NamespaceScopedPodsAndEnrichedInspectors(t *tes
 		}
 		m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	}
+}
+
+func TestRootModel_StartupToastMetricsServerFallbackAndNoneLock(t *testing.T) {
+	var skipped atomic.Bool
+	m := NewRootModel(RootConfig{
+		ThemePreset:        bt.ThemeDark,
+		ColorMode:          itheme.ColorModeTrueColor,
+		ClusterContext:     "dev-cluster",
+		ClusterUser:        "alice",
+		MetricsSource:      "metrics-server",
+		Namespace:          "all",
+		Animations:         true,
+		OnSkipMetricsRetry: func() { skipped.Store(true) },
+	})
+	m.Update(tea.WindowSizeMsg{Width: 130, Height: 38})
+
+	// 1. Startup immediately draws full screen with centered startup toast + animated spinner.
+	startView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Context: dev-cluster", "1 Overview", "Cluster Summary", "Starting ktop", "Connecting to cluster...", splashSpinnerFrames[0]} {
+		if !strings.Contains(startView, want) {
+			t.Fatalf("expected %q on immediate startup screen + toast", want)
+		}
+	}
+
+	// 2. Metrics-server retry shows centered retry toast with spinner; Esc skips immediately.
+	m.Update(MetricsRetryMsg{Source: "metrics-server", Attempt: 1, MaxRetries: 3, Delay: 2 * time.Second})
+	retryView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Metrics Server Unavailable", "retry 1/3 in 2s", "Press Esc or Enter to use metrics=none"} {
+		if !strings.Contains(retryView, want) {
+			t.Fatalf("expected %q in metrics-server retry toast", want)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if !skipped.Load() {
+		t.Fatal("expected Esc during metrics-server retry toast to invoke OnSkipMetricsRetry")
+	}
+
+	// 3. Fallback to metrics=none displays disconnection toast and locks Overview to tabular view.
+	m.Update(ClusterConnectedMsg{Context: "dev-cluster", User: "alice", MetricsSource: "none", MetricsHealthy: false})
+	m.Update(MetricsFallbackMsg{Source: "metrics-server", Message: "metrics-server unavailable — falling back to metrics=none (showing requests)"})
+	fbView := ansi.Strip(m.View().Content)
+	if !strings.Contains(fbView, "Metrics Server Disconnected") || !strings.Contains(fbView, "falling back") || !strings.Contains(fbView, "metrics=none") {
+		t.Fatalf("expected disconnection fallback toast when metrics-server falls back to none, got:\n%s", fbView)
+	}
+	// Dismiss fallback toast.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// Feed a metrics=none snapshot and confirm Overview is locked to tabular mode ('v' does not switch to charts)
+	// and displays requested resource allocation in Nodes/Pods and Inspectors.
+	hist := history.NewStore(history.DefaultMaxSamples)
+	_, base := NewDemoGenerator(hist)
+	noneSnap := base.Clone()
+	noneSnap.Cluster.MetricsSource = "none"
+	noneSnap.Summary.HasUsageCPU = false
+	noneSnap.Summary.HasUsageMemory = false
+	noneSnap.Summary.UsageCPUMillis = 0
+	noneSnap.Summary.UsageMemoryBytes = 0
+	for i := range noneSnap.Nodes {
+		noneSnap.Nodes[i].HasUsageCPU = false
+		noneSnap.Nodes[i].HasUsageMemory = false
+		noneSnap.Nodes[i].UsageCPUMillis = 0
+		noneSnap.Nodes[i].UsageMemoryBytes = 0
+	}
+	for i := range noneSnap.Pods {
+		noneSnap.Pods[i].UsageCPUMillis = 0
+		noneSnap.Pods[i].UsageMemoryBytes = 0
+	}
+	m.Update(SnapshotMsg{Snapshot: noneSnap})
+
+	ov := m.pages[0].(*OverviewPage)
+	if ov.Mode() != "tables" {
+		t.Fatalf("expected Overview mode=tables when metrics=none, got %q", ov.Mode())
+	}
+	m.Update(tea.KeyPressMsg{Text: "v"})
+	if ov.Mode() != "tables" {
+		t.Fatalf("expected 'v' toggle to remain locked in tables mode when metrics=none, got %q", ov.Mode())
+	}
+	ovPlain := ansi.Strip(m.View().Content)
+	if !strings.Contains(ovPlain, "CPU(REQ)") || !strings.Contains(ovPlain, "MEM(REQ)") {
+		t.Fatal("expected tabular Overview under metrics=none to label CPU(REQ) and MEM(REQ)")
+	}
+
+	// Open Node Inspector and verify requested CPU/Memory display under metrics=none.
+	m.Update(OpenInspectorMsg{Target: InspectorTarget{Kind: InspectorNode, Name: noneSnap.Nodes[0].Name}})
+	nodeInsp := ansi.Strip(m.View().Content)
+	if !strings.Contains(nodeInsp, "CPU Req") || !strings.Contains(nodeInsp, "metrics disabled") {
+		t.Fatal("expected Node Inspector under metrics=none to show CPU Req and metrics disabled")
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 }

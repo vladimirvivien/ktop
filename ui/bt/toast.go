@@ -1,6 +1,7 @@
 package bt
 
 import (
+	"fmt"
 	"image/color"
 	"strings"
 )
@@ -17,11 +18,14 @@ const (
 
 // ToastOpts configures a centered toast overlay modal.
 type ToastOpts struct {
-	Level      ToastLevel
-	Title      string
-	Message    string
-	Hint       string
-	Persistent bool
+	Level        ToastLevel
+	Title        string
+	Message      string
+	Hint         string
+	Spinner      string  // optional animated spinner glyph rendered instead of static level icon
+	ShowProgress bool    // optional progress bar rendered under Message (e.g. --prefill)
+	Progress     float64 // 0.0..1.0 progress ratio when ShowProgress is true
+	Persistent   bool
 }
 
 // IsBlocking reports whether this toast requires explicit dismissal (warning,
@@ -37,8 +41,11 @@ func CompositeToast(theme Theme, base string, opts ToastOpts, width, height int)
 		return base
 	}
 
-	toastW := min(max(40, width*46/100), min(64, width-4))
+	toastW := min(max(44, width*48/100), min(68, width-4))
 	accent, glyph := toastAccentFor(theme, opts.Level)
+	if opts.Spinner != "" {
+		glyph = opts.Spinner
+	}
 
 	title := opts.Title
 	if title == "" {
@@ -55,12 +62,35 @@ func CompositeToast(theme Theme, base string, opts ToastOpts, width, height int)
 	}
 
 	innerW := max(16, toastW-2)
-	bodyLines := []string{
-		"",
-		"  " + theme.StyleFG(accent).Bold(true).Render(glyph) + " " + theme.StyleFG(theme.Text).Bold(true).Render(opts.Message),
+	msgAvail := max(12, innerW-4) // 2 leading spaces + glyph + space
+	wrapped := wrapToastText(opts.Message, msgAvail)
+	bodyLines := []string{""}
+	for i, line := range wrapped {
+		prefix := "    "
+		if i == 0 {
+			prefix = "  " + theme.StyleFG(accent).Bold(true).Render(glyph) + " "
+		}
+		bodyLines = append(bodyLines, prefix+theme.StyleFG(theme.Text).Bold(i == 0).Render(line))
+	}
+	if opts.ShowProgress {
+		ratio := opts.Progress
+		if ratio < 0 {
+			ratio = 0
+		}
+		if ratio > 1 {
+			ratio = 1
+		}
+		barW := max(10, min(36, innerW-12))
+		bodyLines = append(bodyLines, "",
+			"  "+RenderMeter(theme, ratio, barW, false, accent)+
+				" "+theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%3.0f%%", ratio*100)),
+		)
 	}
 	if opts.Hint != "" {
-		bodyLines = append(bodyLines, "", "  "+theme.StyleFG(theme.Muted).Render(opts.Hint))
+		bodyLines = append(bodyLines, "")
+		for _, hl := range wrapToastText(opts.Hint, max(12, innerW-2)) {
+			bodyLines = append(bodyLines, "  "+theme.StyleFG(theme.Muted).Render(hl))
+		}
 	}
 	bodyLines = append(bodyLines, "")
 
@@ -85,6 +115,29 @@ func CompositeToast(theme Theme, base string, opts ToastOpts, width, height int)
 	}, strings.Join(bodyLines, "\n"))
 
 	return CompositeModal(theme, base, panel, width, height)
+}
+
+func wrapToastText(text string, maxW int) []string {
+	text = strings.TrimSpace(text)
+	if text == "" || maxW <= 0 {
+		return nil
+	}
+	words := strings.Fields(text)
+	if len(words) == 0 {
+		return nil
+	}
+	var lines []string
+	cur := words[0]
+	for _, w := range words[1:] {
+		if len([]rune(cur))+1+len([]rune(w)) <= maxW {
+			cur += " " + w
+		} else {
+			lines = append(lines, cur)
+			cur = w
+		}
+	}
+	lines = append(lines, cur)
+	return lines
 }
 
 func toastAccentFor(theme Theme, level ToastLevel) (color.Color, string) {

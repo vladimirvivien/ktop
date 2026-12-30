@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/vladimirvivien/ktop/application/btui"
 	"github.com/vladimirvivien/ktop/collector"
 	"github.com/vladimirvivien/ktop/config"
 	"github.com/vladimirvivien/ktop/internal/userdir"
@@ -376,6 +377,79 @@ func TestNewKtopCmd_PrefillValidation(t *testing.T) {
 		err := c.Execute()
 		if err == nil || !strings.Contains(err.Error(), "invalid prefill") {
 			t.Fatalf("expected invalid prefill config error, got: %v", err)
+		}
+	})
+}
+
+func TestWaitForMetricsServer(t *testing.T) {
+	t.Run("succeeds after retry with exponential backoff", func(t *testing.T) {
+		calls := 0
+		var attempts []int
+		var delays []time.Duration
+		ok, skipped := waitForMetricsServer(
+			context.Background(),
+			func() error {
+				calls++
+				if calls < 3 {
+					return errors.New("metrics-server unavailable")
+				}
+				return nil
+			},
+			3,
+			5*time.Millisecond,
+			btui.ConnectHooks{
+				OnMetricsRetry: func(source string, attempt, maxRetries int, delay time.Duration) {
+					attempts = append(attempts, attempt)
+					delays = append(delays, delay)
+				},
+			},
+		)
+		if !ok || skipped {
+			t.Fatalf("got ok=%v skipped=%v, want ok=true skipped=false", ok, skipped)
+		}
+		if len(attempts) != 2 || attempts[0] != 1 || attempts[1] != 2 {
+			t.Fatalf("got attempts=%v, want [1 2]", attempts)
+		}
+		if delays[0] != 5*time.Millisecond || delays[1] != 10*time.Millisecond {
+			t.Fatalf("got delays=%v, want [5ms 10ms]", delays)
+		}
+	})
+
+	t.Run("exhausts retries and falls back", func(t *testing.T) {
+		retries := 0
+		ok, skipped := waitForMetricsServer(
+			context.Background(),
+			func() error { return errors.New("not found") },
+			3,
+			2*time.Millisecond,
+			btui.ConnectHooks{
+				OnMetricsRetry: func(string, int, int, time.Duration) { retries++ },
+			},
+		)
+		if ok || skipped {
+			t.Fatalf("got ok=%v skipped=%v, want false, false", ok, skipped)
+		}
+		if retries != 3 {
+			t.Fatalf("got %d retries, want 3", retries)
+		}
+	})
+
+	t.Run("early skip falls back immediately", func(t *testing.T) {
+		skipCh := make(chan struct{}, 1)
+		ok, skipped := waitForMetricsServer(
+			context.Background(),
+			func() error { return errors.New("not found") },
+			3,
+			2*time.Second,
+			btui.ConnectHooks{
+				OnMetricsRetry: func(string, int, int, time.Duration) {
+					skipCh <- struct{}{}
+				},
+				SkipMetrics: skipCh,
+			},
+		)
+		if ok || !skipped {
+			t.Fatalf("got ok=%v skipped=%v, want false, true", ok, skipped)
 		}
 	})
 }

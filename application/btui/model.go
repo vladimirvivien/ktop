@@ -18,30 +18,32 @@ import (
 
 // RootConfig configures a RootModel instance.
 type RootConfig struct {
-	ThemePreset    bt.ThemeName
-	ColorMode      itheme.ColorMode
-	InitialPage    string
-	OverviewMode   string
-	ClusterContext string
-	ClusterUser    string
-	Namespace      string
-	MetricsHealthy bool
-	Prefill        time.Duration
-	Animations     bool
-	DemoMode       bool
-	ShowAllColumns bool
-	NodeColumns    []string
-	PodColumns     []string
-	NodeSortCol    string
-	NodeSortAsc    bool
-	PodSortCol     string
-	PodSortAsc     bool
-	History        *history.Store
-	InitialSnap    *snapshot.Snapshot
-	YAML           YAMLResolver
-	LogStarter     LogStreamStarter
-	LogSend        func(tea.Msg)
-	OnReconnect    func()
+	ThemePreset        bt.ThemeName
+	ColorMode          itheme.ColorMode
+	InitialPage        string
+	OverviewMode       string
+	MetricsSource      string
+	ClusterContext     string
+	ClusterUser        string
+	Namespace          string
+	MetricsHealthy     bool
+	Prefill            time.Duration
+	Animations         bool
+	DemoMode           bool
+	ShowAllColumns     bool
+	NodeColumns        []string
+	PodColumns         []string
+	NodeSortCol        string
+	NodeSortAsc        bool
+	PodSortCol         string
+	PodSortAsc         bool
+	History            *history.Store
+	InitialSnap        *snapshot.Snapshot
+	YAML               YAMLResolver
+	LogStarter         LogStreamStarter
+	LogSend            func(tea.Msg)
+	OnReconnect        func()
+	OnSkipMetricsRetry func()
 }
 
 var splashSpinnerFrames = [...]string{"⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"}
@@ -79,17 +81,22 @@ type RootModel struct {
 	snap    *snapshot.Snapshot
 	history *history.Store
 
-	inspector   *InspectorModal
-	helpOpen    bool
-	nsPicker    *NamespacePicker
-	yamlLookup  YAMLResolver
-	logStarter  LogStreamStarter
-	logSend     func(tea.Msg)
-	onReconnect func()
+	inspector          *InspectorModal
+	helpOpen           bool
+	nsPicker           *NamespacePicker
+	yamlLookup         YAMLResolver
+	logStarter         LogStreamStarter
+	logSend            func(tea.Msg)
+	onReconnect        func()
+	onSkipMetricsRetry func()
 
-	toastID    int
-	toast      bt.ToastOpts
-	toastShown bool
+	toastID          int
+	toast            bt.ToastOpts
+	toastShown       bool
+	startupDismissed bool
+	escQuitPending   bool
+	metricsRetrying  bool
+	metricsRetryMsg  string
 
 	mouseEnabled  bool
 	animating     bool
@@ -119,6 +126,9 @@ func NewRootModel(cfg RootConfig) *RootModel {
 		cfg.NodeSortCol, cfg.NodeSortAsc, cfg.PodSortCol, cfg.PodSortAsc,
 		persistCols,
 	)
+	if strings.EqualFold(cfg.MetricsSource, "none") {
+		overviewPage.SetMetricsDisabled(true)
+	}
 	nodesPage := NewNodesPage(cfg.ShowAllColumns, cfg.NodeColumns, cfg.NodeSortCol, cfg.NodeSortAsc, persistCols)
 	podsPage := NewPodsPage(cfg.ShowAllColumns, cfg.PodColumns, cfg.PodSortCol, cfg.PodSortAsc, persistCols)
 	workloadsPage := NewWorkloadsPage()
@@ -144,29 +154,31 @@ func NewRootModel(cfg RootConfig) *RootModel {
 	}
 
 	m := &RootModel{
-		width:          120,
-		height:         36,
-		pages:          pages,
-		activeIdx:      0,
-		themePreset:    cfg.ThemePreset,
-		colorMode:      cfg.ColorMode,
-		isDark:         true,
-		animations:     cfg.Animations,
-		demoMode:       cfg.DemoMode,
-		clusterContext: cfg.ClusterContext,
-		clusterUser:    cfg.ClusterUser,
-		namespace:      cfg.Namespace,
-		metricsHealthy: cfg.MetricsHealthy,
-		prefill:        cfg.Prefill,
-		prefillDone:    cfg.Prefill <= 0,
-		statusText:     "Connecting to cluster...",
-		apiState:       health.APIHealthy,
-		history:        cfg.History,
-		yamlLookup:     cfg.YAML,
-		logStarter:     cfg.LogStarter,
-		logSend:        cfg.LogSend,
-		onReconnect:    cfg.OnReconnect,
-		mouseEnabled:   true,
+		width:              120,
+		height:             36,
+		pages:              pages,
+		activeIdx:          0,
+		themePreset:        cfg.ThemePreset,
+		colorMode:          cfg.ColorMode,
+		isDark:             true,
+		animations:         cfg.Animations,
+		demoMode:           cfg.DemoMode,
+		clusterContext:     cfg.ClusterContext,
+		clusterUser:        cfg.ClusterUser,
+		namespace:          cfg.Namespace,
+		metricsHealthy:     cfg.MetricsHealthy,
+		metricsName:        cfg.MetricsSource,
+		prefill:            cfg.Prefill,
+		prefillDone:        cfg.Prefill <= 0,
+		statusText:         "Connecting to cluster...",
+		apiState:           health.APIHealthy,
+		history:            cfg.History,
+		yamlLookup:         cfg.YAML,
+		logStarter:         cfg.LogStarter,
+		logSend:            cfg.LogSend,
+		onReconnect:        cfg.OnReconnect,
+		onSkipMetricsRetry: cfg.OnSkipMetricsRetry,
+		mouseEnabled:       true,
 	}
 	m.theme = bt.ResolveThemeWithMode(m.themePreset, m.colorMode, m.isDark)
 
@@ -208,6 +220,10 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case StatusMsg:
 		m.statusText = msg.Text
 		m.lastErr = msg.Err
+		if m.needsSpinner() && !m.spinnerActive {
+			m.spinnerActive = true
+			return m, scheduleSpinnerTick()
+		}
 		return m, nil
 
 	case ClusterConnectedMsg:
@@ -217,9 +233,50 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.User != "" {
 			m.clusterUser = msg.User
 		}
+		if msg.MetricsSource != "" {
+			m.metricsName = msg.MetricsSource
+			m.setMetricsDisabled(strings.EqualFold(msg.MetricsSource, "none"))
+		}
 		m.metricsHealthy = msg.MetricsHealthy
+		m.metricsRetrying = false
 		m.apiState = health.APIHealthy
 		return m, nil
+
+	case MetricsRetryMsg:
+		m.metricsRetrying = true
+		m.metricsName = msg.Source
+		m.metricsHealthy = false
+		m.metricsRetryMsg = fmt.Sprintf("Waiting for %s · retry %d/%d in %s", msg.Source, msg.Attempt, msg.MaxRetries, msg.Delay)
+		toastCmd := m.showToast(bt.ToastOpts{
+			Level:      bt.ToastWarning,
+			Title:      "Metrics Server Unavailable",
+			Message:    m.metricsRetryMsg,
+			Hint:       "Press Esc or Enter to use metrics=none · q to quit",
+			Spinner:    m.currentSpinner(),
+			Persistent: true,
+		}, 0)
+		if m.needsSpinner() && !m.spinnerActive {
+			m.spinnerActive = true
+			return m, tea.Batch(toastCmd, scheduleSpinnerTick())
+		}
+		return m, toastCmd
+
+	case MetricsFallbackMsg:
+		m.metricsRetrying = false
+		m.metricsName = "none"
+		m.metricsHealthy = false
+		m.setMetricsDisabled(true)
+		msgText := msg.Message
+		if msgText == "" {
+			msgText = fmt.Sprintf("%s unavailable — falling back to metrics=none (showing requests)", msg.Source)
+		}
+		return m, m.showToast(bt.ToastOpts{
+			Level:      bt.ToastWarning,
+			Title:      "Metrics Server Disconnected",
+			Message:    msgText,
+			Hint:       "Press Esc or Enter to dismiss",
+			Persistent: true,
+		}, 0)
 
 	case APIHealthMsg:
 		m.apiState = msg.State
@@ -231,13 +288,19 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				Message: msg.Message,
 			}, 1500*time.Millisecond)
 		case health.APIUnhealthy:
-			return m, m.showToast(bt.ToastOpts{
+			toastCmd := m.showToast(bt.ToastOpts{
 				Level:      bt.ToastWarning,
 				Title:      "API Reconnecting",
 				Message:    msg.Message,
 				Hint:       "Press R to retry now · Esc to dismiss · q to quit",
+				Spinner:    m.currentSpinner(),
 				Persistent: true,
 			}, 0)
+			if m.needsSpinner() && !m.spinnerActive {
+				m.spinnerActive = true
+				return m, tea.Batch(toastCmd, scheduleSpinnerTick())
+			}
+			return m, toastCmd
 		case health.APIDisconnected:
 			return m, m.showToast(bt.ToastOpts{
 				Level:      bt.ToastError,
@@ -264,8 +327,8 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		case apprt.MetricsTransitionDisconnected:
 			return m, m.showToast(bt.ToastOpts{
 				Level:   bt.ToastError,
-				Title:   "Metrics Unavailable",
-				Message: fmt.Sprintf("%s connection failed", msg.Info.Type),
+				Title:   "Metrics Disconnected",
+				Message: fmt.Sprintf("%s connection lost — live metrics unavailable", msg.Info.Type),
 				Hint:    "Press Esc or Enter to dismiss",
 			}, 0)
 		}
@@ -274,6 +337,7 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case toastExpireMsg:
 		if msg.id == m.toastID && !m.toast.IsBlocking() {
 			m.toastShown = false
+			m.escQuitPending = false
 		}
 		return m, nil
 
@@ -375,34 +439,57 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	}
 
-	// Centered toast modal sits at the highest Z-layer (including while waiting
-	// for an initial Kubernetes API connection at startup).
+	// Centered toast modal sits at the highest Z-layer (including startup,
+	// metrics-server retries, API offline alerts, and double-Esc quit prompt).
 	if m.toastShown {
-		if k == "q" {
-			if m.inspector != nil {
-				m.inspector.Close()
+		if m.escQuitPending {
+			if k == "esc" || k == "q" {
+				if m.inspector != nil {
+					m.inspector.Close()
+				}
+				return m, tea.Quit
 			}
-			return m, tea.Quit
-		}
-		if (k == "R" || k == "r") && m.apiState != health.APIHealthy && m.onReconnect != nil {
-			m.onReconnect()
-			return m, nil
-		}
-		if m.toast.IsBlocking() {
-			if k == "esc" || k == "enter" {
+			// Any other key cancels the double-Esc quit prompt and proceeds normally.
+			m.escQuitPending = false
+			m.toastShown = false
+		} else {
+			if k == "q" {
+				if m.inspector != nil {
+					m.inspector.Close()
+				}
+				return m, tea.Quit
+			}
+			if m.metricsRetrying && (k == "esc" || k == "enter") {
+				m.metricsRetrying = false
 				m.toastShown = false
+				if m.onSkipMetricsRetry != nil {
+					m.onSkipMetricsRetry()
+				}
+				return m, nil
 			}
-			return m, nil
-		}
-		// Quick informational/success confirmations dismiss early on any key.
-		m.toastShown = false
-		if k == "esc" || k == "enter" || k == " " {
-			return m, nil
+			if (k == "R" || k == "r") && m.apiState != health.APIHealthy && m.onReconnect != nil {
+				m.onReconnect()
+				return m, nil
+			}
+			if m.toast.IsBlocking() {
+				if k == "esc" || k == "enter" {
+					m.toastShown = false
+					if m.snap == nil {
+						m.startupDismissed = true
+					}
+				}
+				return m, nil
+			}
+			// Quick informational/success confirmations dismiss early on any key.
+			m.toastShown = false
+			if k == "esc" || k == "enter" || k == " " {
+				return m, nil
+			}
 		}
 	}
 
-	// Allow skipping an active --prefill splash screen immediately with Enter or Space.
-	if m.inSplash() {
+	// Startup / --prefill toast overlay: allow quitting or skipping prefill early.
+	if m.showStartupToast() {
 		switch k {
 		case "q":
 			return m, tea.Quit
@@ -411,10 +498,12 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 				m.onReconnect()
 			}
 			return m, nil
-		case "enter", " ":
-			if m.snap != nil {
+		case "enter", " ", "esc":
+			if m.snap != nil && m.prefill > 0 && !m.prefillDone {
 				m.prefillDone = true
 				m.spinnerActive = false
+			} else if k == "esc" && m.snap == nil {
+				m.startupDismissed = true
 			}
 			return m, nil
 		}
@@ -509,10 +598,20 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "esc":
-		if page := m.activePage(); page != nil {
-			page.HandleEscape()
+		if page := m.activePage(); page != nil && page.HandleEscape() {
+			return m, nil
 		}
-		return m, nil
+		if m.activeIdx != 0 {
+			m.activeIdx = 0
+			return m, nil
+		}
+		m.escQuitPending = true
+		return m, m.showToast(bt.ToastOpts{
+			Level:   bt.ToastInfo,
+			Title:   "Quit ktop",
+			Message: "Press Esc again to quit",
+			Hint:    "Or press q to quit immediately",
+		}, 2500*time.Millisecond)
 	}
 
 	// Numeric tab keys 1..9.
@@ -541,7 +640,26 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 	h := max(m.height, 18)
 
 	if m.toastShown {
+		if m.metricsRetrying {
+			m.metricsRetrying = false
+			m.toastShown = false
+			if m.onSkipMetricsRetry != nil {
+				m.onSkipMetricsRetry()
+			}
+			return m, nil
+		}
+		m.escQuitPending = false
 		m.toastShown = false
+		if m.snap == nil {
+			m.startupDismissed = true
+		}
+		return m, nil
+	}
+	if m.showStartupToast() {
+		if m.snap != nil && m.prefill > 0 && !m.prefillDone {
+			m.prefillDone = true
+			m.spinnerActive = false
+		}
 		return m, nil
 	}
 	if m.helpOpen {
@@ -725,16 +843,100 @@ func scheduleSpinnerTick() tea.Cmd {
 	})
 }
 
+func (m *RootModel) setMetricsDisabled(disabled bool) {
+	if len(m.pages) == 0 {
+		return
+	}
+	if ov, ok := m.pages[0].(*OverviewPage); ok {
+		ov.SetMetricsDisabled(disabled)
+	}
+}
+
+func (m *RootModel) currentSpinner() string {
+	if m.theme.Monochrome || !m.animations {
+		return "●"
+	}
+	return splashSpinnerFrames[m.spinnerFrame]
+}
+
 func (m *RootModel) inSplash() bool {
 	if m.snap == nil && m.apiState != health.APIHealthy {
-		// Show full app chrome behind the centered API Reconnecting / Disconnected toast.
 		return false
 	}
 	return m.snap == nil || (m.prefill > 0 && !m.prefillDone)
 }
 
+func (m *RootModel) showStartupToast() bool {
+	if m.toastShown || m.startupDismissed {
+		return false
+	}
+	return m.inSplash()
+}
+
 func (m *RootModel) needsSpinner() bool {
-	return m.inSplash() && m.animations && !m.theme.Monochrome
+	if !m.animations || m.theme.Monochrome {
+		return false
+	}
+	if m.showStartupToast() {
+		return true
+	}
+	if m.toastShown && (m.metricsRetrying || m.apiState == health.APIUnhealthy) {
+		return true
+	}
+	return false
+}
+
+func (m *RootModel) activeToast() (bt.ToastOpts, bool) {
+	if m.toastShown {
+		opts := m.toast
+		if m.metricsRetrying || m.apiState == health.APIUnhealthy {
+			opts.Spinner = m.currentSpinner()
+		}
+		return opts, true
+	}
+	if !m.showStartupToast() {
+		return bt.ToastOpts{}, false
+	}
+
+	spin := m.currentSpinner()
+	if m.lastErr != nil {
+		return bt.ToastOpts{
+			Level:      bt.ToastError,
+			Title:      "Startup Error",
+			Message:    m.lastErr.Error(),
+			Hint:       "Press Esc to dismiss · q to quit",
+			Persistent: true,
+		}, true
+	}
+	if m.snap != nil && m.prefill > 0 && !m.prefillDone {
+		elapsed := time.Since(m.prefillStart)
+		if elapsed < 0 {
+			elapsed = 0
+		}
+		ratio := safeRatio(elapsed.Seconds(), m.prefill.Seconds())
+		return bt.ToastOpts{
+			Level:        bt.ToastInfo,
+			Title:        "Pre-filling Telemetry",
+			Message:      fmt.Sprintf("Collecting chart samples... %d (%ds / %ds)", m.prefillSamples, int(elapsed.Seconds()), int(m.prefill.Seconds())),
+			Hint:         "Press Enter or Esc to open dashboard now · q to quit",
+			Spinner:      spin,
+			ShowProgress: true,
+			Progress:     ratio,
+			Persistent:   true,
+		}, true
+	}
+	msg := m.statusText
+	if msg == "" {
+		msg = "Syncing Kubernetes informers & warming metrics..."
+	}
+	return bt.ToastOpts{
+		Level:      bt.ToastInfo,
+		Title:      "Starting ktop",
+		Message:    msg,
+		Hint:       "Loading cluster data · press q to quit",
+		Spinner:    spin,
+		Persistent: true,
+	}, true
 }
 
 // View renders the Bubble Tea v2 screen.
@@ -756,15 +958,15 @@ func (m *RootModel) View() tea.View {
 	} else if m.inspector != nil && m.snap != nil {
 		modal := m.inspector.View(m.theme, w, h, m.snap)
 		content = bt.CompositeModal(m.theme, content, modal, w, h)
-	} else if !m.inSplash() {
+	} else if !m.showStartupToast() {
 		if page := m.activePage(); page != nil {
 			if ov := page.RenderOverlay(m.theme, w, h); ov != "" {
 				content = bt.CompositeModal(m.theme, content, ov, w, h)
 			}
 		}
 	}
-	if m.toastShown {
-		content = bt.CompositeToast(m.theme, content, m.toast, w, h)
+	if opts, ok := m.activeToast(); ok {
+		content = bt.CompositeToast(m.theme, content, opts, w, h)
 	}
 
 	v := tea.NewView(content)
@@ -793,9 +995,7 @@ func (m *RootModel) renderBase(w, h int) string {
 	availH := max(1, h-1-tabH-1)
 
 	var body string
-	if m.inSplash() {
-		body = m.renderLoadingState(w, availH)
-	} else if page := m.activePage(); page != nil {
+	if page := m.activePage(); page != nil {
 		snap := m.snap
 		if snap == nil {
 			snap = &snapshot.Snapshot{}
@@ -858,54 +1058,6 @@ func (m *RootModel) infoHeaderOpts() bt.InfoHeaderOpts {
 	}
 }
 
-func (m *RootModel) renderLoadingState(w, availH int) string {
-	spin := splashSpinnerFrames[m.spinnerFrame]
-	if m.theme.Monochrome || !m.animations {
-		spin = "●"
-	}
-
-	var lines []string
-	lines = append(lines, "")
-
-	if m.lastErr != nil {
-		lines = append(lines, "  "+m.theme.StyleFG(m.theme.Crit).Bold(true).Render("✕")+" "+m.theme.StyleFG(m.theme.Text).Render(m.lastErr.Error()))
-	} else if m.snap != nil && m.prefill > 0 && !m.prefillDone {
-		elapsed := time.Since(m.prefillStart)
-		if elapsed < 0 {
-			elapsed = 0
-		}
-		ratio := safeRatio(elapsed.Seconds(), m.prefill.Seconds())
-		barW := clampInt(w-24, 16, 44)
-		lines = append(lines,
-			"  "+m.theme.StyleFG(m.theme.Accent).Bold(true).Render(spin)+" "+
-				m.theme.StyleFG(m.theme.Text).Bold(true).Render(fmt.Sprintf("Pre-filling chart telemetry... %d sample(s) (%ds / %ds)",
-					m.prefillSamples, int(elapsed.Seconds()), int(m.prefill.Seconds()))),
-			"",
-			"  "+bt.RenderMeter(m.theme, ratio, barW, false, m.theme.Accent)+
-				" "+m.theme.StyleFG(m.theme.Muted).Render(fmt.Sprintf("%3.0f%%", ratio*100)),
-			"",
-			"  "+m.theme.StyleFG(m.theme.Subtle).Render("Press Enter or Space to open dashboard immediately · q to quit"),
-		)
-	} else {
-		msg := m.statusText
-		if msg == "" {
-			msg = "Syncing Kubernetes informers & warming metrics..."
-		}
-		lines = append(lines,
-			"  "+m.theme.StyleFG(m.theme.Accent).Bold(true).Render(spin)+" "+m.theme.StyleFG(m.theme.Text).Render(msg),
-			"",
-			"  "+m.theme.StyleFG(m.theme.Subtle).Render("Collecting initial cluster metrics · press q to quit"),
-		)
-	}
-
-	return bt.RenderPanel(m.theme, bt.PanelOpts{
-		Title:   "ktop · Starting",
-		Width:   w,
-		Height:  availH,
-		Focused: true,
-	}, strings.Join(lines, "\n"))
-}
-
 func (m *RootModel) renderRightNote() string {
 	anim := "on"
 	if !m.animations || m.theme.Monochrome {
@@ -916,6 +1068,18 @@ func (m *RootModel) renderRightNote() string {
 
 func (m *RootModel) keyHints() []bt.KeyHint {
 	if m.toastShown {
+		if m.escQuitPending {
+			return []bt.KeyHint{
+				{Key: "esc", Label: "quit"},
+				{Key: "any key", Label: "cancel"},
+			}
+		}
+		if m.metricsRetrying {
+			return []bt.KeyHint{
+				{Key: "esc/↵", Label: "use none"},
+				{Key: "q", Label: "quit"},
+			}
+		}
 		if m.apiState != health.APIHealthy {
 			return []bt.KeyHint{
 				{Key: "R", Label: "retry"},
@@ -931,6 +1095,17 @@ func (m *RootModel) keyHints() []bt.KeyHint {
 		}
 		return []bt.KeyHint{
 			{Key: "any key", Label: "dismiss"},
+			{Key: "q", Label: "quit"},
+		}
+	}
+	if m.showStartupToast() {
+		if m.snap != nil && m.prefill > 0 && !m.prefillDone {
+			return []bt.KeyHint{
+				{Key: "↵/esc", Label: "open now"},
+				{Key: "q", Label: "quit"},
+			}
+		}
+		return []bt.KeyHint{
 			{Key: "q", Label: "quit"},
 		}
 	}

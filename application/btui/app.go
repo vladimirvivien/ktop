@@ -22,39 +22,50 @@ import (
 // ConnectResult holds the Kubernetes client and metrics backend produced by a
 // deferred startup connection.
 type ConnectResult struct {
-	Client        *k8s.Client
-	MetricsSource metrics.MetricsSource
-	Cleanup       func()
+	Client             *k8s.Client
+	MetricsSource      metrics.MetricsSource
+	MetricsSourceName  string
+	MetricsFallbackMsg string
+	Cleanup            func()
+}
+
+// ConnectHooks delivers live startup feedback into the centered startup/retry
+// toast and allows the user to skip metrics-server startup retries early.
+type ConnectHooks struct {
+	OnStatus       func(text string)
+	OnMetricsRetry func(source string, attempt, maxRetries int, delay time.Duration)
+	SkipMetrics    <-chan struct{}
 }
 
 // ConnectFunc establishes the Kubernetes client and metrics source asynchronously
 // so the interactive TUI can render immediately even when the API server is offline.
-type ConnectFunc func(ctx context.Context) (*ConnectResult, error)
+type ConnectFunc func(ctx context.Context, hooks ConnectHooks) (*ConnectResult, error)
 
 // Options configures the Bubble Tea v2 interactive TUI runner.
 type Options struct {
-	Theme          string
-	ColorMode      string
-	InitialPage    string
-	OverviewMode   string
-	Namespace      string
-	InitialContext string
-	InitialUser    string
-	Prefill        time.Duration
-	Animations     bool
-	DemoMode       bool
+	Theme              string
+	ColorMode          string
+	InitialPage        string
+	OverviewMode       string
+	MetricsSource      string
+	Namespace          string
+	InitialContext     string
+	InitialUser        string
+	Prefill            time.Duration
+	Animations         bool
+	DemoMode           bool
 	Connector          ConnectFunc
 	MaxStartupRetries  int           // defaults to health.DefaultMaxRetries (5)
 	StartupBaseBackoff time.Duration // defaults to health.DefaultBaseBackoff (2s: 2s, 4s, 8s, 16s, 32s)
 	PollInterval       time.Duration
-	WarmupTimeout  time.Duration
-	ShowAllColumns bool
-	NodeColumns    []string
-	PodColumns     []string
-	NodeSortCol    string
-	NodeSortAsc    bool
-	PodSortCol     string
-	PodSortAsc     bool
+	WarmupTimeout      time.Duration
+	ShowAllColumns     bool
+	NodeColumns        []string
+	PodColumns         []string
+	NodeSortCol        string
+	NodeSortAsc        bool
+	PodSortCol         string
+	PodSortAsc         bool
 }
 
 // App implements application.Runner for the Bubble Tea v2 interactive TUI.
@@ -69,6 +80,7 @@ type App struct {
 	prog          *tea.Program
 	live          *apprt.LiveRuntime
 	retryCh       chan struct{}
+	skipMetricsCh chan struct{}
 }
 
 var _ application.Runner = (*App)(nil)
@@ -104,6 +116,7 @@ func NewRunner(ctx context.Context, k8sC *k8s.Client, metricsSource metrics.Metr
 		metricsSource: metricsSource,
 		opts:          opts,
 		retryCh:       make(chan struct{}, 1),
+		skipMetricsCh: make(chan struct{}, 1),
 	}, nil
 }
 
@@ -176,30 +189,32 @@ func (a *App) Run(ctx context.Context) error {
 	}
 
 	model := NewRootModel(RootConfig{
-		ThemePreset:    bt.ThemeName(a.opts.Theme),
-		ColorMode:      itheme.ColorMode(a.opts.ColorMode),
-		InitialPage:    a.opts.InitialPage,
-		OverviewMode:   a.opts.OverviewMode,
-		ClusterContext: clusterContext,
-		ClusterUser:    clusterUser,
-		Namespace:      a.opts.Namespace,
-		MetricsHealthy: metricsHealthy,
-		Prefill:        a.opts.Prefill,
-		Animations:     a.opts.Animations,
-		DemoMode:       a.opts.DemoMode,
-		ShowAllColumns: a.opts.ShowAllColumns,
-		NodeColumns:    a.opts.NodeColumns,
-		PodColumns:     a.opts.PodColumns,
-		NodeSortCol:    a.opts.NodeSortCol,
-		NodeSortAsc:    a.opts.NodeSortAsc,
-		PodSortCol:     a.opts.PodSortCol,
-		PodSortAsc:     a.opts.PodSortAsc,
-		History:        hist,
-		InitialSnap:    initialSnap,
-		YAML:           yamlFn,
-		LogStarter:     logStarter,
-		LogSend:        a.send,
-		OnReconnect:    reconnectFn,
+		ThemePreset:        bt.ThemeName(a.opts.Theme),
+		ColorMode:          itheme.ColorMode(a.opts.ColorMode),
+		InitialPage:        a.opts.InitialPage,
+		OverviewMode:       a.opts.OverviewMode,
+		MetricsSource:      a.opts.MetricsSource,
+		ClusterContext:     clusterContext,
+		ClusterUser:        clusterUser,
+		Namespace:          a.opts.Namespace,
+		MetricsHealthy:     metricsHealthy,
+		Prefill:            a.opts.Prefill,
+		Animations:         a.opts.Animations,
+		DemoMode:           a.opts.DemoMode,
+		ShowAllColumns:     a.opts.ShowAllColumns,
+		NodeColumns:        a.opts.NodeColumns,
+		PodColumns:         a.opts.PodColumns,
+		NodeSortCol:        a.opts.NodeSortCol,
+		NodeSortAsc:        a.opts.NodeSortAsc,
+		PodSortCol:         a.opts.PodSortCol,
+		PodSortAsc:         a.opts.PodSortAsc,
+		History:            hist,
+		InitialSnap:        initialSnap,
+		YAML:               yamlFn,
+		LogStarter:         logStarter,
+		LogSend:            a.send,
+		OnReconnect:        reconnectFn,
+		OnSkipMetricsRetry: a.triggerSkipMetricsRetry,
 	})
 
 	prog := tea.NewProgram(model, tea.WithContext(runCtx))
@@ -279,6 +294,13 @@ func (a *App) triggerReconnect() {
 	}
 }
 
+func (a *App) triggerSkipMetricsRetry() {
+	select {
+	case a.skipMetricsCh <- struct{}{}:
+	default:
+	}
+}
+
 func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
 	maxRetries := a.opts.MaxStartupRetries
 	if maxRetries <= 0 {
@@ -290,6 +312,21 @@ func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
 	}
 	hadFailure := false
 
+	hooks := ConnectHooks{
+		OnStatus: func(text string) {
+			a.send(StatusMsg{Text: text})
+		},
+		OnMetricsRetry: func(source string, attempt, maxRetries int, delay time.Duration) {
+			a.send(MetricsRetryMsg{
+				Source:     source,
+				Attempt:    attempt,
+				MaxRetries: maxRetries,
+				Delay:      delay,
+			})
+		},
+		SkipMetrics: a.skipMetricsCh,
+	}
+
 	for {
 		// Initial attempt (0) plus maxRetries automatic retries with exponential
 		// backoff (2s, 4s, 8s, 16s, 32s), matching health.APIHealthTracker.
@@ -298,7 +335,7 @@ func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
 				return
 			}
 
-			res, err := a.opts.Connector(ctx)
+			res, err := a.opts.Connector(ctx, hooks)
 			if err == nil && res != nil && res.Client != nil {
 				if authErr := res.Client.AssertCoreAuthz(ctx); authErr != nil {
 					if res.Cleanup != nil {
@@ -326,6 +363,14 @@ func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
 				}
 
 				metricsOK := res.MetricsSource != nil && res.MetricsSource.IsHealthy()
+				srcName := res.MetricsSourceName
+				if srcName == "" {
+					if res.MetricsSource != nil {
+						srcName = res.MetricsSource.GetSourceInfo().Type
+					} else {
+						srcName = "none"
+					}
+				}
 				a.mu.Lock()
 				a.k8sC = res.Client
 				a.metricsSource = res.MetricsSource
@@ -336,9 +381,15 @@ func (a *App) runDeferredConnect(ctx context.Context, hist *history.Store) {
 				a.send(ClusterConnectedMsg{
 					Context:        res.Client.ClusterName(),
 					User:           res.Client.Username(),
+					MetricsSource:  srcName,
 					MetricsHealthy: metricsOK,
 				})
-				if hadFailure {
+				if res.MetricsFallbackMsg != "" {
+					a.send(MetricsFallbackMsg{
+						Source:  "metrics-server",
+						Message: res.MetricsFallbackMsg,
+					})
+				} else if hadFailure {
 					a.send(APIHealthMsg{
 						State:   health.APIHealthy,
 						Message: "Connected to Kubernetes API",

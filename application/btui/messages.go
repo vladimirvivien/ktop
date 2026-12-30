@@ -45,7 +45,24 @@ type APIHealthMsg struct {
 type ClusterConnectedMsg struct {
 	Context        string
 	User           string
+	MetricsSource  string
 	MetricsHealthy bool
+}
+
+// MetricsRetryMsg reports an active startup retry attempt for a metrics backend
+// (e.g. metrics-server) before falling back to metrics=none.
+type MetricsRetryMsg struct {
+	Source     string
+	Attempt    int
+	MaxRetries int
+	Delay      time.Duration
+}
+
+// MetricsFallbackMsg reports that a requested metrics backend was unavailable
+// after startup retries (or skipped by the user) and ktop fell back to none.
+type MetricsFallbackMsg struct {
+	Source  string
+	Message string
 }
 
 // MetricsHealthMsg reports a debounced metrics backend health update.
