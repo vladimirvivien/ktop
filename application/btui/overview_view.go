@@ -139,7 +139,7 @@ func NewOverviewPageWithOptions(mode string, showAll bool, nodeCols, podCols []s
 	}
 	return &OverviewPage{
 		mode:         m,
-		focus:        focusHotspots,
+		focus:        focusPSI,
 		autoScaleY:   true,
 		nodeTable:    newNodeTableModel(showAll, nodeCols, nodeSortCol, nodeSortAsc),
 		podTable:     newPodTableModel(showAll, podCols, podSortCol, podSortAsc),
@@ -346,12 +346,12 @@ func (p *OverviewPage) SnapAnimations() {
 }
 
 func (p *OverviewPage) focusOrder() []overviewFocus {
-	// Top-to-bottom, right-to-left across the Telemetry Wall:
-	// Hotspots (R2-R) -> Kernel Pressure (R2-L) -> Memory (R3-R) -> CPU (R3-L) -> Disk I/O (R4-R) -> Network I/O (R4-L).
+	// Left-to-right, top-to-bottom across the Telemetry Wall:
+	// Kernel Pressure (R2-L) -> Hotspots (R2-R) -> CPU (R3-L) -> Memory (R3-R) -> Network I/O (R4-L) -> Disk I/O (R4-R).
 	if p.hasNetDisk {
-		return []overviewFocus{focusHotspots, focusPSI, focusMem, focusCPU, focusDisk, focusNet}
+		return []overviewFocus{focusPSI, focusHotspots, focusCPU, focusMem, focusNet, focusDisk}
 	}
-	return []overviewFocus{focusHotspots, focusPSI, focusMem, focusCPU}
+	return []overviewFocus{focusPSI, focusHotspots, focusCPU, focusMem}
 }
 
 func (p *OverviewPage) cycleFocus(delta int) {

@@ -72,7 +72,8 @@ func TestRootModel_HotspotToInspectorAndNodePodSwap(t *testing.T) {
 	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
 	m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
 
-	// Enter opens Inspector for top hotspot (crash-worker pod).
+	// Tab from default focus (Kernel Pressure) to Hotspots, then Enter opens Inspector for top hotspot (crash-worker pod).
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	_, cmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	if cmd == nil {
 		t.Fatal("expected Enter on hotspot to emit OpenInspectorMsg cmd")
@@ -1309,17 +1310,13 @@ func TestRootModel_OverviewBreakdownsAndPanelDrillDowns(t *testing.T) {
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// 4. Tab cycles focus top-to-bottom, right-to-left:
-	// Hotspots -> PSI -> Memory -> CPU -> Disk I/O -> Network I/O,
-	// and Enter opens each panel's own contextual action (never an unrelated Hotspot).
+	// 4. Tab cycles focus left-to-right, top-to-bottom starting from Kernel Pressure:
+	// Kernel Pressure -> Hotspots -> CPU -> Memory -> Network I/O -> Disk I/O,
+	// and Enter opens each panel's own contextual action.
 	m.Update(tea.KeyPressMsg{Text: "1"})
 	ov := m.pages[0].(*OverviewPage)
-	ov.focus = focusHotspots
-	// Tab 1 -> PSI -> Enter opens Pressure Breakdown.
-	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if ov.focus != focusPSI {
-		t.Fatalf("expected Tab 1 to focus PSI, got %v", ov.focus)
-	}
+	ov.focus = focusPSI
+	// Initial focus: Kernel Pressure -> Enter opens Pressure Breakdown.
 	_, psiEnter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.Update(psiEnter())
 	if m.breakdown == nil || m.breakdown.kind != BreakdownPressure {
@@ -1327,22 +1324,22 @@ func TestRootModel_OverviewBreakdownsAndPanelDrillDowns(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Tab 2 -> Memory -> Enter opens Memory Breakdown.
+	// Tab 1 -> Hotspots -> Enter opens top Hotspot Inspector.
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if ov.focus != focusMem {
-		t.Fatalf("expected Tab 2 to focus Memory, got %v", ov.focus)
+	if ov.focus != focusHotspots {
+		t.Fatalf("expected Tab 1 to focus Hotspots, got %v", ov.focus)
 	}
-	_, memEnter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m.Update(memEnter())
-	if m.breakdown == nil || m.breakdown.kind != BreakdownMemory {
-		t.Fatalf("expected Enter on focused Memory panel to open Memory Breakdown, got %+v", m.breakdown)
+	_, hotEnter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(hotEnter())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorPod {
+		t.Fatalf("expected Enter on focused Hotspots panel to open Pod Inspector, got %+v", m.inspector)
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Tab 3 -> CPU -> Enter opens CPU Breakdown.
+	// Tab 2 -> CPU -> Enter opens CPU Breakdown.
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if ov.focus != focusCPU {
-		t.Fatalf("expected Tab 3 to focus CPU, got %v", ov.focus)
+		t.Fatalf("expected Tab 2 to focus CPU, got %v", ov.focus)
 	}
 	_, cpuEnter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.Update(cpuEnter())
@@ -1351,27 +1348,39 @@ func TestRootModel_OverviewBreakdownsAndPanelDrillDowns(t *testing.T) {
 	}
 	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Tab 4 -> Disk I/O -> Enter jumps to [5] Storage.
+	// Tab 3 -> Memory -> Enter opens Memory Breakdown.
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
-	if ov.focus != focusDisk {
-		t.Fatalf("expected Tab 4 to focus Disk I/O, got %v", ov.focus)
+	if ov.focus != focusMem {
+		t.Fatalf("expected Tab 3 to focus Memory, got %v", ov.focus)
 	}
-	_, diskEnter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
-	m.Update(diskEnter())
-	if m.activePage().ID() != "storage" {
-		t.Fatalf("expected Enter on focused Disk I/O panel to switch to storage tab, got %q", m.activePage().ID())
+	_, memEnter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(memEnter())
+	if m.breakdown == nil || m.breakdown.kind != BreakdownMemory {
+		t.Fatalf("expected Enter on focused Memory panel to open Memory Breakdown, got %+v", m.breakdown)
 	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
 
-	// Return to Overview, Tab 5 -> Network I/O -> Enter jumps to [6] Network.
-	m.Update(tea.KeyPressMsg{Text: "1"})
+	// Tab 4 -> Network I/O -> Enter jumps to [6] Network.
 	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
 	if ov.focus != focusNet {
-		t.Fatalf("expected Tab 5 to focus Network I/O, got %v", ov.focus)
+		t.Fatalf("expected Tab 4 to focus Network I/O, got %v", ov.focus)
 	}
 	_, netEnter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	m.Update(netEnter())
 	if m.activePage().ID() != "network" {
 		t.Fatalf("expected Enter on focused Network I/O panel to switch to network tab, got %q", m.activePage().ID())
+	}
+
+	// Return to Overview, Tab 5 -> Disk I/O -> Enter jumps to [5] Storage.
+	m.Update(tea.KeyPressMsg{Text: "1"})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	if ov.focus != focusDisk {
+		t.Fatalf("expected Tab 5 to focus Disk I/O, got %v", ov.focus)
+	}
+	_, diskEnter := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	m.Update(diskEnter())
+	if m.activePage().ID() != "storage" {
+		t.Fatalf("expected Enter on focused Disk I/O panel to switch to storage tab, got %q", m.activePage().ID())
 	}
 	m.Update(tea.KeyPressMsg{Text: "1"})
 
