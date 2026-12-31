@@ -346,10 +346,12 @@ func (p *OverviewPage) SnapAnimations() {
 }
 
 func (p *OverviewPage) focusOrder() []overviewFocus {
+	// Top-to-bottom, right-to-left across the Telemetry Wall:
+	// Hotspots (R2-R) -> Kernel Pressure (R2-L) -> Memory (R3-R) -> CPU (R3-L) -> Disk I/O (R4-R) -> Network I/O (R4-L).
 	if p.hasNetDisk {
-		return []overviewFocus{focusHotspots, focusPSI, focusCPU, focusMem, focusNet, focusDisk}
+		return []overviewFocus{focusHotspots, focusPSI, focusMem, focusCPU, focusDisk, focusNet}
 	}
-	return []overviewFocus{focusHotspots, focusPSI, focusCPU, focusMem}
+	return []overviewFocus{focusHotspots, focusPSI, focusMem, focusCPU}
 }
 
 func (p *OverviewPage) cycleFocus(delta int) {
