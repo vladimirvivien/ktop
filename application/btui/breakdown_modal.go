@@ -235,7 +235,7 @@ func (bm *BreakdownModal) HandleMouseWheel(up bool, snap *snapshot.Snapshot) {
 
 func (bm *BreakdownModal) topSectionHeight(innerH int) int {
 	if bm.kind == BreakdownPressure {
-		return 4 // 3 summary/insight rows + 1 blank separator
+		return 6 // 2 summary rows + 3-row bordered Insight box + 1 blank separator
 	}
 	return clampInt(innerH*38/100, 6, 11)
 }
@@ -432,8 +432,8 @@ func (bm *BreakdownModal) renderTopSection(theme bt.Theme, w, h int, snap *snaps
 			theme.StyleFG(theme.Muted).Render("Cluster"), len(snap.Nodes),
 		)
 
-		diag := pressureDiagnosisLine(theme, snap, pressNodes, throtPods, cfsPct, psiNA)
-		return normalizeBlockHeight(line1+"\n"+line2+"\n"+diag+"\n", w, h)
+		insightBox := renderPressureInsightBox(theme, w, snap, pressNodes, throtPods, cfsPct, psiNA)
+		return normalizeBlockHeight(line1+"\n"+line2+"\n"+insightBox+"\n", w, h)
 	}
 
 	win := overviewTimeWindows[bm.windowIdx]
@@ -958,34 +958,63 @@ func nodeCFSStats(snap *snapshot.Snapshot) map[string]nodeCFSStat {
 	return out
 }
 
-func pressureDiagnosisLine(theme bt.Theme, snap *snapshot.Snapshot, pressNodes, throtPods int, cfsPct float64, psiNA bool) string {
+func renderPressureInsightBox(theme bt.Theme, w int, snap *snapshot.Snapshot, pressNodes, throtPods int, cfsPct float64, psiNA bool) string {
 	s := snap.Summary
-	lbl := theme.StyleFG(theme.Muted).Render("Insight")
+	accent := theme.OK
+	glyph := "●"
+	text := "All clear — no active kernel pressure or throttling"
+
 	switch {
 	case pressNodes > 0:
-		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Crit).Bold(true).Render(
-			fmt.Sprintf("✕ %d node(s) reporting active pressure conditions — inspect highlighted nodes below", pressNodes)))
+		accent = theme.Crit
+		glyph = "✕"
+		text = fmt.Sprintf("%d node(s) under pressure — inspect highlighted nodes", pressNodes)
 	case cfsPct >= 25 && s.AvgNodeCPUStallPct < 5:
-		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Warn).Render(
-			fmt.Sprintf("▲ High CFS throttling (%.1f%% across %d pod(s)) with low node CPU stall — pod CPU limits may be too tight", cfsPct, throtPods)))
+		accent = theme.Warn
+		glyph = "▲"
+		text = fmt.Sprintf("High CFS throttling (%.1f%%, %d pods) — pod CPU limits likely too tight", cfsPct, throtPods)
 	case s.AvgNodeCPUStallPct >= 5 && cfsPct >= 10:
-		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Crit).Bold(true).Render(
-			"✕ Both node CPU PSI and pod CFS throttling elevated — nodes are CPU-saturated"))
+		accent = theme.Crit
+		glyph = "✕"
+		text = "Node CPU saturation & throttling — cluster CPU constrained"
 	case s.AvgNodeMemStallPct >= 3 || s.OOMKillCount > 0:
-		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Warn).Render(
-			"▲ Memory stall or OOMKills detected — check high-memory pods or node capacity"))
+		accent = theme.Warn
+		glyph = "▲"
+		text = "Memory pressure or OOMKills — check high-memory pods"
 	case s.AvgNodeIOStallPct >= 5:
-		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Warn).Render(
-			"▲ Elevated I/O stall — check disk-intensive workloads on highlighted nodes"))
+		accent = theme.Warn
+		glyph = "▲"
+		text = "Elevated disk I/O stall — check storage-heavy pods"
 	case throtPods > 0:
-		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Warn).Render(
-			fmt.Sprintf("▲ %d pod(s) throttled ≥10%% — press Tab to inspect Throttled Pods (CFS)", throtPods)))
+		accent = theme.Warn
+		glyph = "▲"
+		text = fmt.Sprintf("%d throttled pod(s) (≥10%%) — press Tab to inspect", throtPods)
 	case psiNA:
-		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Muted).Render(
-			"○ Kernel PSI metrics require Prometheus scraping (showing node conditions & CFS status)"))
-	default:
-		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.OK).Render("● No active kernel pressure or CPU throttling"))
+		accent = theme.Muted
+		glyph = "○"
+		text = "PSI requires Prometheus — showing node conditions & CFS"
 	}
+
+	boxTheme := theme
+	if !theme.Monochrome {
+		boxTheme.BorderFocus = accent
+		boxTheme.TitleFocus = accent
+	}
+	boxW := max(20, w-2)
+	body := " " + theme.StyleFG(accent).Bold(true).Render(glyph) + " " + theme.StyleFG(theme.Text).Bold(accent == theme.Crit).Render(text)
+	panel := bt.RenderPanel(boxTheme, bt.PanelOpts{
+		Title:   "Insight",
+		Width:   boxW,
+		Height:  3,
+		Focused: true,
+	}, body)
+
+	// Indent 1 cell left/right inside the modal for clean visual framing.
+	lines := strings.Split(panel, "\n")
+	for i, l := range lines {
+		lines[i] = " " + l
+	}
+	return strings.Join(lines, "\n")
 }
 
 func sortedNodesByPressure(snap *snapshot.Snapshot) []snapshot.NodeData {
