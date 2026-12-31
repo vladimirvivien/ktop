@@ -235,7 +235,7 @@ func (bm *BreakdownModal) HandleMouseWheel(up bool, snap *snapshot.Snapshot) {
 
 func (bm *BreakdownModal) topSectionHeight(innerH int) int {
 	if bm.kind == BreakdownPressure {
-		return 3 // 2 summary rows + 1 blank separator
+		return 4 // 3 summary/insight rows + 1 blank separator
 	}
 	return clampInt(innerH*38/100, 6, 11)
 }
@@ -369,9 +369,20 @@ func (bm *BreakdownModal) renderTopSection(theme bt.Theme, w, h int, snap *snaps
 
 	if bm.kind == BreakdownPressure {
 		pressNodes := 0
+		psiSupportedNodes := 0
+		maxFullMem, maxFullIO := 0.0, 0.0
 		for _, n := range snap.Nodes {
 			if len(n.Pressures) > 0 {
 				pressNodes++
+			}
+			if n.PSIKernelSupported || maxPSIPct(n.PSI) > 0 {
+				psiSupportedNodes++
+			}
+			if n.PSI.MemStalledPct > maxFullMem {
+				maxFullMem = n.PSI.MemStalledPct
+			}
+			if n.PSI.IOStalledPct > maxFullIO {
+				maxFullIO = n.PSI.IOStalledPct
 			}
 		}
 		throtPods := 0
@@ -381,12 +392,27 @@ func (bm *BreakdownModal) renderTopSection(theme bt.Theme, w, h int, snap *snaps
 			}
 		}
 		cfsPct := clusterCFSThrottlePct(snap)
-		line1 := fmt.Sprintf(" %s %.1f%%  ·  %s %.1f%%  ·  %s %.1f%%  ·  %s %s",
-			theme.StyleFG(theme.Muted).Render("Avg CPU Stall"), s.AvgNodeCPUStallPct,
-			theme.StyleFG(theme.Muted).Render("MEM Stall"), s.AvgNodeMemStallPct,
-			theme.StyleFG(theme.Muted).Render("I/O Stall"), s.AvgNodeIOStallPct,
+		psiNA := psiSupportedNodes == 0 && !strings.EqualFold(snap.Cluster.MetricsSource, "prometheus")
+
+		cpuPSI := stylePSIPct(theme, s.AvgNodeCPUStallPct)
+		memPSI := stylePSIPct(theme, s.AvgNodeMemStallPct)
+		ioPSI := stylePSIPct(theme, s.AvgNodeIOStallPct)
+		if psiNA {
+			na := theme.StyleFG(theme.Muted).Render("n/a")
+			cpuPSI, memPSI, ioPSI = na, na, na
+		}
+
+		line1 := fmt.Sprintf(" %s %s  ·  %s %s  ·  %s %s  ·  %s %s",
+			theme.StyleFG(theme.Muted).Render("Avg CPU Stall"), cpuPSI,
+			theme.StyleFG(theme.Muted).Render("MEM Stall"), memPSI,
+			theme.StyleFG(theme.Muted).Render("I/O Stall"), ioPSI,
 			theme.StyleFG(theme.Muted).Render("CFS Throttle"), styleThrottlePct(theme, cfsPct),
 		)
+		if maxFullMem >= 0.5 || maxFullIO >= 0.5 {
+			line1 += fmt.Sprintf("  ·  %s MEM %.1f%% / IO %.1f%%",
+				theme.StyleFG(theme.Crit).Bold(true).Render("Full Stall"), maxFullMem, maxFullIO)
+		}
+
 		pressCol := theme.OK
 		if pressNodes > 0 {
 			pressCol = theme.Crit
@@ -395,12 +421,19 @@ func (bm *BreakdownModal) renderTopSection(theme bt.Theme, w, h int, snap *snaps
 		if throtPods > 0 {
 			throtCol = theme.Warn
 		}
-		line2 := fmt.Sprintf(" %s %s  ·  %s %s  ·  %s %d nodes",
+		oomCol := theme.OK
+		if s.OOMKillCount > 0 {
+			oomCol = theme.Crit
+		}
+		line2 := fmt.Sprintf(" %s %s  ·  %s %s  ·  %s %s  ·  %s %d nodes",
 			theme.StyleFG(theme.Muted).Render("Pressured Nodes"), theme.StyleFG(pressCol).Bold(pressNodes > 0).Render(fmt.Sprintf("%d", pressNodes)),
 			theme.StyleFG(theme.Muted).Render("Throttled Pods (≥10%)"), theme.StyleFG(throtCol).Bold(throtPods > 0).Render(fmt.Sprintf("%d", throtPods)),
+			theme.StyleFG(theme.Muted).Render("OOMKills"), theme.StyleFG(oomCol).Bold(s.OOMKillCount > 0).Render(fmt.Sprintf("%d", s.OOMKillCount)),
 			theme.StyleFG(theme.Muted).Render("Cluster"), len(snap.Nodes),
 		)
-		return normalizeBlockHeight(line1+"\n"+line2+"\n", w, h)
+
+		diag := pressureDiagnosisLine(theme, snap, pressNodes, throtPods, cfsPct, psiNA)
+		return normalizeBlockHeight(line1+"\n"+line2+"\n"+diag+"\n", w, h)
 	}
 
 	win := overviewTimeWindows[bm.windowIdx]
@@ -688,14 +721,20 @@ func (bm *BreakdownModal) renderTableSection(theme bt.Theme, w, h int, snap *sna
 	case BreakdownPressure:
 		if bm.tabIdx == 0 {
 			nodes := sortedNodesByPressure(snap)
+			nodeThrot := nodeCFSStats(snap)
+			isProm := strings.EqualFold(snap.Cluster.MetricsSource, "prometheus")
+			// Left-aligned text columns grouped on left; right-aligned numeric metrics grouped on right.
 			cols := []bt.TableColumn{
-				{Title: "NODE", Width: 20, FlexWeight: 2, Priority: 0},
+				{Title: "NODE", Width: 18, FlexWeight: 2, Priority: 0},
 				{Title: "STATUS", Width: 10, Priority: 0},
+				{Title: "CONDITIONS", Width: 14, FlexWeight: 1, Priority: 0},
+				{Title: "CPU", Width: 6, AlignRight: true, Priority: 1},
+				{Title: "MEM", Width: 6, AlignRight: true, Priority: 1},
 				{Title: "CPU PSI", Width: 8, AlignRight: true, Priority: 0},
 				{Title: "MEM PSI", Width: 8, AlignRight: true, Priority: 0},
-				{Title: "I/O PSI", Width: 8, AlignRight: true, Priority: 0},
-				{Title: "CONDITIONS", Width: 22, FlexWeight: 1, Priority: 0},
-				{Title: "PODS", Width: 5, AlignRight: true, Priority: 2},
+				{Title: "I/O PSI", Width: 8, AlignRight: true, Priority: 1},
+				{Title: "CFS MAX", Width: 8, AlignRight: true, Priority: 0},
+				{Title: "THROT", Width: 6, AlignRight: true, Priority: 0},
 			}
 			rows := make([]bt.TableRow, len(nodes))
 			for i, n := range nodes {
@@ -703,15 +742,49 @@ func (bm *BreakdownModal) renderTableSection(theme bt.Theme, w, h int, snap *sna
 				if len(n.Pressures) > 0 {
 					cond = theme.StyleFG(theme.Crit).Bold(true).Render(strings.Join(n.Pressures, ", "))
 				}
+				cpuCell := theme.StyleFG(theme.Muted).Render("—")
+				if !reqOnly && (n.HasUsageCPU || n.UsageCPUMillis > 0) {
+					r := safeRatio(float64(n.UsageCPUMillis), float64(n.AllocatableCPUMillis))
+					cpuCell = theme.StyleFG(theme.ThermalColor(r)).Render(fmt.Sprintf("%.0f%%", r*100))
+				}
+				memCell := theme.StyleFG(theme.Muted).Render("—")
+				if !reqOnly && (n.HasUsageMemory || n.UsageMemoryBytes > 0) {
+					r := safeRatio(float64(n.UsageMemoryBytes), float64(n.AllocatableMemoryBytes))
+					memCell = theme.StyleFG(theme.ThermalColor(r)).Render(fmt.Sprintf("%.0f%%", r*100))
+				}
+
+				psiAvail := isProm || n.PSIKernelSupported || maxPSIPct(n.PSI) > 0
+				cpuPSI := theme.StyleFG(theme.Muted).Render("n/a")
+				memPSI := theme.StyleFG(theme.Muted).Render("n/a")
+				ioPSI := theme.StyleFG(theme.Muted).Render("n/a")
+				if psiAvail {
+					cpuPSI = stylePSIPct(theme, n.PSI.CPUStallPct)
+					memPSI = stylePSIPct(theme, n.PSI.MemStallPct)
+					ioPSI = stylePSIPct(theme, n.PSI.IOStallPct)
+				}
+
+				st := nodeThrot[n.Name]
+				throtCnt := theme.StyleFG(theme.Muted).Render(fmt.Sprintf("0/%d", n.PodsCount))
+				if st.throttledCount > 0 {
+					col := theme.Warn
+					if st.maxThrottlePct >= 25 {
+						col = theme.Crit
+					}
+					throtCnt = theme.StyleFG(col).Bold(true).Render(fmt.Sprintf("%d/%d", st.throttledCount, n.PodsCount))
+				}
+
 				rows[i] = bt.TableRow{
 					Cells: []string{
 						theme.StyleFG(theme.Text).Render(n.Name),
 						styleNodeStatus(theme, n),
-						stylePSIPct(theme, n.PSI.CPUStallPct),
-						stylePSIPct(theme, n.PSI.MemStallPct),
-						stylePSIPct(theme, n.PSI.IOStallPct),
 						cond,
-						fmt.Sprintf("%d", n.PodsCount),
+						cpuCell,
+						memCell,
+						cpuPSI,
+						memPSI,
+						ioPSI,
+						styleThrottlePct(theme, st.maxThrottlePct),
+						throtCnt,
 					},
 				}
 			}
@@ -721,15 +794,16 @@ func (bm *BreakdownModal) renderTableSection(theme bt.Theme, w, h int, snap *sna
 		}
 
 		pods := sortedThrottledPods(snap)
+		// Group left-aligned text columns on the left and right-aligned numeric metrics on the right.
 		cols := []bt.TableColumn{
 			{Title: "NAMESPACE", Width: 14, Priority: 1},
 			{Title: "POD", Width: 24, FlexWeight: 2, Priority: 0},
 			{Title: "NODE", Width: 16, FlexWeight: 1, Priority: 1},
+			{Title: "STATUS", Width: 12, Priority: 1},
 			{Title: "THROTTLE", Width: 9, AlignRight: true, Priority: 0},
 			{Title: "CPU", Width: 8, AlignRight: true, Priority: 0},
 			{Title: "REQ", Width: 8, AlignRight: true, Priority: 1},
 			{Title: "PSI CPU", Width: 8, AlignRight: true, Priority: 1},
-			{Title: "STATUS", Width: 12, Priority: 1},
 		}
 		rows := make([]bt.TableRow, len(pods))
 		for i, p := range pods {
@@ -742,11 +816,11 @@ func (bm *BreakdownModal) renderTableSection(theme bt.Theme, w, h int, snap *sna
 					theme.StyleFG(theme.Muted).Render(p.Namespace),
 					theme.StyleFG(theme.Text).Render(p.Name),
 					theme.StyleFG(theme.Muted).Render(emptyDash(p.Node)),
+					stylePodStatus(theme, p.Status),
 					styleThrottlePct(theme, p.CPUThrottledPct),
 					fmt.Sprintf("%dm", p.UsageCPUMillis),
 					reqStr,
 					stylePSIPct(theme, p.PSI.CPUStallPct),
-					stylePodStatus(theme, p.Status),
 				},
 			}
 		}
@@ -858,10 +932,67 @@ func sortedNodesByMem(snap *snapshot.Snapshot) []snapshot.NodeData {
 	return nodes
 }
 
+type nodeCFSStat struct {
+	maxThrottlePct float64
+	throttledCount int
+}
+
+func nodeCFSStats(snap *snapshot.Snapshot) map[string]nodeCFSStat {
+	out := make(map[string]nodeCFSStat)
+	if snap == nil {
+		return out
+	}
+	for _, p := range snap.Pods {
+		if p.Node == "" {
+			continue
+		}
+		st := out[p.Node]
+		if p.CPUThrottledPct > st.maxThrottlePct {
+			st.maxThrottlePct = p.CPUThrottledPct
+		}
+		if p.CPUThrottledPct >= 10 {
+			st.throttledCount++
+		}
+		out[p.Node] = st
+	}
+	return out
+}
+
+func pressureDiagnosisLine(theme bt.Theme, snap *snapshot.Snapshot, pressNodes, throtPods int, cfsPct float64, psiNA bool) string {
+	s := snap.Summary
+	lbl := theme.StyleFG(theme.Muted).Render("Insight")
+	switch {
+	case pressNodes > 0:
+		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Crit).Bold(true).Render(
+			fmt.Sprintf("✕ %d node(s) reporting active pressure conditions — inspect highlighted nodes below", pressNodes)))
+	case cfsPct >= 25 && s.AvgNodeCPUStallPct < 5:
+		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Warn).Render(
+			fmt.Sprintf("▲ High CFS throttling (%.1f%% across %d pod(s)) with low node CPU stall — pod CPU limits may be too tight", cfsPct, throtPods)))
+	case s.AvgNodeCPUStallPct >= 5 && cfsPct >= 10:
+		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Crit).Bold(true).Render(
+			"✕ Both node CPU PSI and pod CFS throttling elevated — nodes are CPU-saturated"))
+	case s.AvgNodeMemStallPct >= 3 || s.OOMKillCount > 0:
+		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Warn).Render(
+			"▲ Memory stall or OOMKills detected — check high-memory pods or node capacity"))
+	case s.AvgNodeIOStallPct >= 5:
+		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Warn).Render(
+			"▲ Elevated I/O stall — check disk-intensive workloads on highlighted nodes"))
+	case throtPods > 0:
+		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Warn).Render(
+			fmt.Sprintf("▲ %d pod(s) throttled ≥10%% — press Tab to inspect Throttled Pods (CFS)", throtPods)))
+	case psiNA:
+		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.Muted).Render(
+			"○ Kernel PSI metrics require Prometheus scraping (showing node conditions & CFS status)"))
+	default:
+		return fmt.Sprintf(" %s  %s", lbl, theme.StyleFG(theme.OK).Render("● No active kernel pressure or CPU throttling"))
+	}
+}
+
 func sortedNodesByPressure(snap *snapshot.Snapshot) []snapshot.NodeData {
 	if snap == nil {
 		return nil
 	}
+	throt := nodeCFSStats(snap)
 	nodes := append([]snapshot.NodeData(nil), snap.Nodes...)
 	sort.SliceStable(nodes, func(i, j int) bool {
 		pi := len(nodes[i].Pressures)
@@ -873,6 +1004,11 @@ func sortedNodesByPressure(snap *snapshot.Snapshot) []snapshot.NodeData {
 		sj := maxPSIPct(nodes[j].PSI)
 		if si != sj {
 			return si > sj
+		}
+		ti := throt[nodes[i].Name].maxThrottlePct
+		tj := throt[nodes[j].Name].maxThrottlePct
+		if ti != tj {
+			return ti > tj
 		}
 		return nodes[i].Name < nodes[j].Name
 	})
