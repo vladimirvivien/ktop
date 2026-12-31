@@ -86,25 +86,33 @@ func TestRootModel_HotspotToInspectorAndNodePodSwap(t *testing.T) {
 		t.Fatalf("expected Pod target, got %v", m.inspector.target.Kind)
 	}
 
-	// Switch to Logs tab (3) and verify demo log stream populates.
-	m.Update(tea.KeyPressMsg{Text: "3"})
+	// Verify redesigned Pod [1 Info] displays bordered Insight box, CPU/Memory charts, and embedded Containers table.
+	infoView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Insight", "Containers (", "CPU ", "Memory "} {
+		if !strings.Contains(infoView, want) {
+			t.Fatalf("expected %q in redesigned Pod Inspector [1 Info] view", want)
+		}
+	}
+
+	// Pressing Enter on a container in [1 Info] jumps directly to [2 Logs] and populates demo log stream.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
 	view := ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "service initialized") {
-		t.Fatalf("expected demo logs in Pod Inspector Logs tab")
+		t.Fatalf("expected demo logs in Pod Inspector [2 Logs] tab")
 	}
 
-	// Switch to Events tab (4) and verify real Snapshot event renders.
-	m.Update(tea.KeyPressMsg{Text: "4"})
+	// Switch to Events tab (3) and verify real Snapshot event renders.
+	m.Update(tea.KeyPressMsg{Text: "3"})
 	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "BackOff") {
-		t.Fatalf("expected real BackOff event in Pod Inspector Events tab")
+		t.Fatalf("expected real BackOff event in Pod Inspector [3 Events] tab")
 	}
 
-	// Switch to YAML tab (5) and verify YAML renders.
-	m.Update(tea.KeyPressMsg{Text: "5"})
+	// Switch to YAML tab (4) and verify YAML renders.
+	m.Update(tea.KeyPressMsg{Text: "4"})
 	view = ansi.Strip(m.View().Content)
 	if !strings.Contains(view, "kind: Pod") {
-		t.Fatalf("expected Pod YAML in Inspector YAML tab")
+		t.Fatalf("expected Pod YAML in Inspector [4 YAML] tab")
 	}
 
 	// ESC closes modal.
@@ -354,8 +362,8 @@ func TestNodesAndPodsPages_FilterColumnPickerExpandAndInspect(t *testing.T) {
 	if m.inspector == nil || m.inspector.target.Kind != InspectorPod {
 		t.Fatal("expected Pod InspectorModal to open from Pods table")
 	}
-	// Switch to [3 Logs] and inject a live LogBatchMsg matching streamID.
-	m.Update(tea.KeyPressMsg{Text: "3"})
+	// Switch to [2 Logs] and inject a live LogBatchMsg matching streamID.
+	m.Update(tea.KeyPressMsg{Text: "2"})
 	m.Update(LogBatchMsg{
 		StreamID: m.inspector.logStreamID,
 		Lines:    []string{"2026-12-26T22:55:00Z ERROR live-batched-log-line"},

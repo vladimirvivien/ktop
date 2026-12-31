@@ -1064,7 +1064,7 @@ func (m *RootModel) View() tea.View {
 	} else if m.nsPicker != nil {
 		content = bt.CompositeModal(m.theme, content, m.nsPicker.View(m.theme, w, h), w, h)
 	} else if m.inspector != nil && m.snap != nil {
-		modal := m.inspector.View(m.theme, w, h, m.snap)
+		modal := m.inspector.View(m.theme, w, h, m.snap, m.history)
 		content = bt.CompositeModal(m.theme, content, modal, w, h)
 	} else if m.breakdown != nil && m.snap != nil {
 		modal := m.breakdown.View(m.theme, w, h, m.snap, m.history)

@@ -67,7 +67,7 @@ func RenderHelpModal(theme bt.Theme, screenW, screenH int) string {
 		"",
 		sec("Floating Inspector Modal"),
 		row("Enter / v", "Open Inspector / jump directly to YAML"),
-		row("1-5 / tab", "Switch Info / Pods / Logs / Events / YAML"),
+		row("1-4 / tab", "Switch Info / Pods|Logs / Events / YAML"),
 		row("f / w / C", "Logs: follow / wrap / cycle container"),
 		row("/ + n / N", "YAML search / next & prev match"),
 		row("x / Esc", "Expand modal / Back or Close"),

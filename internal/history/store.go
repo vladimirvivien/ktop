@@ -12,6 +12,24 @@ import (
 // DefaultMaxSamples stores up to 1 hour of samples at 2-second intervals.
 const DefaultMaxSamples = 1800
 
+// DefaultMaxPodSamples stores up to 5 minutes of per-pod CPU/Memory samples at 2s intervals.
+const DefaultMaxPodSamples = 150
+
+// PodSample captures one timestamped CPU (millicores) and Memory (bytes) point for a pod.
+type PodSample struct {
+	Timestamp time.Time
+	CPUMillis float64
+	MemBytes  float64
+}
+
+// PodSeries holds extracted trailing CPU/Memory series and peaks for a single pod.
+type PodSeries struct {
+	CPU     []float64 // millicores
+	Mem     []float64 // bytes
+	PeakCPU float64   // millicores
+	PeakMem float64   // bytes
+}
+
 // SamplePoint captures one timestamped cluster and per-node telemetry point.
 type SamplePoint struct {
 	Timestamp  time.Time
@@ -46,9 +64,11 @@ type SeriesSet struct {
 
 // Store is a thread-safe, renderer-agnostic bounded history buffer fed by Snapshots.
 type Store struct {
-	mu         sync.RWMutex
-	maxSamples int
-	points     []SamplePoint
+	mu            sync.RWMutex
+	maxSamples    int
+	maxPodSamples int
+	points        []SamplePoint
+	pods          map[string][]PodSample
 }
 
 // NewStore creates a bounded Store keeping at most maxSamples entries.
@@ -57,8 +77,10 @@ func NewStore(maxSamples int) *Store {
 		maxSamples = DefaultMaxSamples
 	}
 	return &Store{
-		maxSamples: maxSamples,
-		points:     make([]SamplePoint, 0, min(maxSamples, 256)),
+		maxSamples:    maxSamples,
+		maxPodSamples: DefaultMaxPodSamples,
+		points:        make([]SamplePoint, 0, min(maxSamples, 256)),
+		pods:          make(map[string][]PodSample),
 	}
 }
 
@@ -99,6 +121,77 @@ func (s *Store) PushSnapshot(snap *snapshot.Snapshot) {
 		pt.NodeMemPct[n.Name] = ratioPct(float64(n.UsageMemoryBytes), float64(n.AllocatableMemoryBytes))
 	}
 	s.Push(pt)
+	s.pushPodSamples(ts, snap.Pods)
+}
+
+func (s *Store) pushPodSamples(ts time.Time, pods []snapshot.PodData) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.pods == nil {
+		s.pods = make(map[string][]PodSample, len(pods))
+	}
+	active := make(map[string]struct{}, len(pods))
+	for _, p := range pods {
+		key := p.Namespace + "/" + p.Name
+		active[key] = struct{}{}
+		buf := s.pods[key]
+		sample := PodSample{
+			Timestamp: ts,
+			CPUMillis: float64(p.UsageCPUMillis),
+			MemBytes:  float64(p.UsageMemoryBytes),
+		}
+		if len(buf) >= s.maxPodSamples {
+			copy(buf, buf[1:])
+			buf[len(buf)-1] = sample
+		} else {
+			buf = append(buf, sample)
+		}
+		s.pods[key] = buf
+	}
+	// Prune terminated pods so memory stays proportional to live pod count.
+	for k := range s.pods {
+		if _, ok := active[k]; !ok {
+			delete(s.pods, k)
+		}
+	}
+}
+
+// ExtractPod returns the trailing CPU (millicores) and Memory (bytes) series
+// for podKey ("namespace/name") over the requested window.
+func (s *Store) ExtractPod(podKey string, window time.Duration) PodSeries {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	buf := s.pods[podKey]
+	if len(buf) == 0 {
+		return PodSeries{}
+	}
+	start := 0
+	if window > 0 {
+		cutoff := buf[len(buf)-1].Timestamp.Add(-window)
+		start = sort.Search(len(buf), func(i int) bool {
+			return !buf[i].Timestamp.Before(cutoff)
+		})
+		if start >= len(buf) {
+			start = len(buf) - 1
+		}
+	}
+	n := len(buf) - start
+	out := PodSeries{
+		CPU: make([]float64, n),
+		Mem: make([]float64, n),
+	}
+	for i := 0; i < n; i++ {
+		pt := buf[start+i]
+		out.CPU[i] = pt.CPUMillis
+		out.Mem[i] = pt.MemBytes
+		if pt.CPUMillis > out.PeakCPU {
+			out.PeakCPU = pt.CPUMillis
+		}
+		if pt.MemBytes > out.PeakMem {
+			out.PeakMem = pt.MemBytes
+		}
+	}
+	return out
 }
 
 // Len returns the number of buffered samples.

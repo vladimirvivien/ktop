@@ -3,6 +3,7 @@ package btui
 import (
 	"context"
 	"fmt"
+	"math"
 	"strings"
 	"sync"
 	"time"
@@ -10,6 +11,7 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"charm.land/lipgloss/v2"
 	"github.com/vladimirvivien/ktop/internal/format"
+	"github.com/vladimirvivien/ktop/internal/history"
 	"github.com/vladimirvivien/ktop/internal/snapshot"
 	"github.com/vladimirvivien/ktop/k8s"
 	"github.com/vladimirvivien/ktop/ui/bt"
@@ -102,7 +104,7 @@ func (im *InspectorModal) stopLogStream() {
 func (im *InspectorModal) tabLabels() []string {
 	switch im.target.Kind {
 	case InspectorPod:
-		return []string{"Info", "Containers", "Logs", "Events", "YAML"}
+		return []string{"Info", "Logs", "Events", "YAML"}
 	case InspectorNode, InspectorWorkload:
 		return []string{"Info", "Pods", "Events", "YAML"}
 	case InspectorPVC, InspectorPV, InspectorService, InspectorIngress:
@@ -113,7 +115,7 @@ func (im *InspectorModal) tabLabels() []string {
 }
 
 func (im *InspectorModal) isLogsTab() bool {
-	return im.target.Kind == InspectorPod && im.tabIdx == 2
+	return im.target.Kind == InspectorPod && im.tabIdx == 1
 }
 
 func (im *InspectorModal) isYAMLTab() bool {
@@ -292,7 +294,7 @@ func (im *InspectorModal) HandleKey(msg tea.KeyPressMsg, snap *snapshot.Snapshot
 			if im.podRowIdx > 0 {
 				im.podRowIdx--
 			}
-		} else if im.target.Kind == InspectorPod && im.tabIdx == 1 {
+		} else if im.target.Kind == InspectorPod && im.tabIdx == 0 {
 			if im.containerIdx > 0 {
 				im.containerIdx--
 			}
@@ -305,7 +307,7 @@ func (im *InspectorModal) HandleKey(msg tea.KeyPressMsg, snap *snapshot.Snapshot
 			if im.podRowIdx < len(pods)-1 {
 				im.podRowIdx++
 			}
-		} else if im.target.Kind == InspectorPod && im.tabIdx == 1 {
+		} else if im.target.Kind == InspectorPod && im.tabIdx == 0 {
 			if pod, ok := findPod(snap, im.target.Namespace, im.target.Name); ok && im.containerIdx < len(pod.Containers)-1 {
 				im.containerIdx++
 			}
@@ -328,9 +330,9 @@ func (im *InspectorModal) HandleKey(msg tea.KeyPressMsg, snap *snapshot.Snapshot
 				im.containerIdx = 0
 				im.scrollLine = 0
 			}
-		} else if im.target.Kind == InspectorPod && im.tabIdx == 1 {
-			// Enter on a Container row opens its live [Logs] tab directly.
-			im.switchTab(2, snap)
+		} else if im.target.Kind == InspectorPod && im.tabIdx == 0 {
+			// Enter on a Container row inside Pod [Info] opens its live [Logs] tab directly.
+			im.switchTab(1, snap)
 		}
 	case "y", "Y":
 		return false, copyAndToastCmd(im.target.Name, im.target.Name)
@@ -339,13 +341,12 @@ func (im *InspectorModal) HandleKey(msg tea.KeyPressMsg, snap *snapshot.Snapshot
 }
 
 func (im *InspectorModal) switchTab(idx int, snap *snapshot.Snapshot) {
-	if !im.isLogsTab() && idx != 2 {
-		im.stopLogStream()
-	} else if im.isLogsTab() && idx != 2 {
-		im.stopLogStream()
-	}
+	wasLogs := im.isLogsTab()
 	im.tabIdx = idx
 	im.scrollLine = 0
+	if wasLogs && !im.isLogsTab() {
+		im.stopLogStream()
+	}
 	if im.isLogsTab() {
 		im.ensureLogStream(snap)
 	}
@@ -382,6 +383,19 @@ func (im *InspectorModal) HandleMouseClick(x, y, screenW, screenH int, snap *sna
 			}
 			im.podRowIdx = row
 		}
+	} else if im.target.Kind == InspectorPod && im.tabIdx == 0 {
+		// Embedded Containers table sits at the bottom of Pod [Info].
+		if pod, ok := findPod(snap, im.target.Namespace, im.target.Name); ok && len(pod.Containers) > 0 {
+			bodyH := max(4, mr.H-4)
+			ctrTableStartRelY := 3 + im.podInfoContainersOffset(mr.W-2, bodyH, snap) + 2 // +1 header strip, +1 table header
+			row := relY - ctrTableStartRelY
+			if row >= 0 && row < len(pod.Containers) {
+				if row == im.containerIdx {
+					return im.HandleKey(tea.KeyPressMsg{Code: tea.KeyEnter}, snap, screenH)
+				}
+				im.containerIdx = row
+			}
+		}
 	}
 	return false, nil
 }
@@ -409,6 +423,14 @@ func (im *InspectorModal) HandleMouseWheel(up bool, screenH int) {
 		}
 		return
 	}
+	if im.target.Kind == InspectorPod && im.tabIdx == 0 {
+		if up && im.containerIdx > 0 {
+			im.containerIdx--
+		} else if !up {
+			im.containerIdx++
+		}
+		return
+	}
 	if up && im.scrollLine > 0 {
 		im.scrollLine--
 	} else if !up {
@@ -417,8 +439,9 @@ func (im *InspectorModal) HandleMouseWheel(up bool, screenH int) {
 }
 
 func (im *InspectorModal) KeyHints() []bt.KeyHint {
+	tabHint := fmt.Sprintf("1-%d/tab", len(im.tabLabels()))
 	hints := []bt.KeyHint{
-		{Key: "1-5/tab", Label: "section"},
+		{Key: tabHint, Label: "section"},
 		{Key: "x", Label: "expand"},
 	}
 	switch {
@@ -438,8 +461,8 @@ func (im *InspectorModal) KeyHints() []bt.KeyHint {
 		)
 	case im.isPodsTab():
 		hints = append(hints, bt.KeyHint{Key: "↵", Label: "inspect pod"})
-	case im.target.Kind == InspectorPod && im.tabIdx == 1:
-		hints = append(hints, bt.KeyHint{Key: "↵", Label: "logs"})
+	case im.target.Kind == InspectorPod && im.tabIdx == 0:
+		hints = append(hints, bt.KeyHint{Key: "↑/↓", Label: "container"}, bt.KeyHint{Key: "↵", Label: "logs"})
 	case im.target.Kind == InspectorEvent:
 		hints = append(hints, bt.KeyHint{Key: "g", Label: "jump object"}, bt.KeyHint{Key: "v", Label: "yaml"})
 	default:
@@ -459,8 +482,8 @@ func (im *InspectorModal) modalRect(screenW, screenH int) Rect {
 		mh := max(14, screenH-2)
 		return Rect{X: max(0, (screenW-mw)/2), Y: max(0, (screenH-mh)/2), W: mw, H: mh}
 	}
-	mw := clampInt(screenW*84/100, 56, min(124, max(56, screenW-4)))
-	mh := clampInt(screenH*78/100, 14, min(34, max(14, screenH-4)))
+	mw := clampInt(screenW*86/100, 56, min(132, max(56, screenW-4)))
+	mh := clampInt(screenH*82/100, 14, min(38, max(14, screenH-4)))
 	return Rect{
 		X: max(0, (screenW-mw)/2),
 		Y: max(0, (screenH-mh)/2),
@@ -470,7 +493,7 @@ func (im *InspectorModal) modalRect(screenW, screenH int) Rect {
 }
 
 // View renders the floating InspectorModal box sized proportionally to screenW x screenH.
-func (im *InspectorModal) View(theme bt.Theme, screenW, screenH int, snap *snapshot.Snapshot) string {
+func (im *InspectorModal) View(theme bt.Theme, screenW, screenH int, snap *snapshot.Snapshot, hist *history.Store) string {
 	mr := im.modalRect(screenW, screenH)
 	innerW := max(16, mr.W-2)
 	bodyH := max(4, mr.H-4)
@@ -526,7 +549,7 @@ func (im *InspectorModal) View(theme bt.Theme, screenW, screenH int, snap *snaps
 	case InspectorDevice:
 		body = im.renderDeviceBody(theme, snap, innerW, bodyH)
 	default:
-		body = im.renderPodBody(theme, snap, innerW, bodyH)
+		body = im.renderPodBody(theme, snap, hist, innerW, bodyH)
 	}
 
 	content := pills + "\n" + sep + "\n" + body
@@ -606,7 +629,27 @@ func (im *InspectorModal) renderNodeBody(theme bt.Theme, snap *snapshot.Snapshot
 	return ""
 }
 
-func (im *InspectorModal) renderPodBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {
+func (im *InspectorModal) podInfoLayout(innerW, bodyH int, snap *snapshot.Snapshot) (insightH, metaH, chartsH, containersH int) {
+	insightH = 3 // 3-row bordered Insight box
+	metaH = 4    // 3 metadata rows + 1 blank separator
+	if bodyH < 12 {
+		return 0, min(4, bodyH), 0, max(0, bodyH-4)
+	}
+	rem := bodyH - insightH - metaH
+	if rem >= 11 && innerW >= 58 && !isMetricsDisabled(snap) {
+		chartsH = clampInt(rem*54/100, 7, 10)
+		containersH = max(3, rem-chartsH)
+		return insightH, metaH, chartsH, containersH
+	}
+	return insightH, metaH, 0, max(3, rem)
+}
+
+func (im *InspectorModal) podInfoContainersOffset(innerW, bodyH int, snap *snapshot.Snapshot) int {
+	insightH, metaH, chartsH, _ := im.podInfoLayout(innerW, bodyH, snap)
+	return insightH + metaH + chartsH
+}
+
+func (im *InspectorModal) renderPodBody(theme bt.Theme, snap *snapshot.Snapshot, hist *history.Store, innerW, bodyH int) string {
 	pod, ok := findPod(snap, im.target.Namespace, im.target.Name)
 	if !ok {
 		return " " + theme.StyleFG(theme.Muted).Render("Pod no longer present in snapshot.")
@@ -614,123 +657,407 @@ func (im *InspectorModal) renderPodBody(theme bt.Theme, snap *snapshot.Snapshot,
 
 	switch im.tabIdx {
 	case 0:
-		col := theme.OK
-		if isUnhealthyPodStatus(pod.Status) {
-			col = theme.Crit
-		}
-		podCPULine := fmt.Sprintf(" %s %dm used / %dm req · Throttle %.1f%%",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU")),
-			pod.UsageCPUMillis, pod.RequestedCPUMillis, pod.CPUThrottledPct)
-		podMemLine := fmt.Sprintf(" %s %s used / %s req",
-			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory")),
-			format.Bytes(pod.UsageMemoryBytes), format.Bytes(pod.RequestedMemoryBytes))
-		if isMetricsDisabled(snap) {
-			podCPULine = fmt.Sprintf(" %s %dm requested · %s",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "CPU Req")),
-				pod.RequestedCPUMillis, theme.StyleFG(theme.Muted).Render("metrics disabled"))
-			podMemLine = fmt.Sprintf(" %s %s requested · %s",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Memory Req")),
-				format.Bytes(pod.RequestedMemoryBytes), theme.StyleFG(theme.Muted).Render("metrics disabled"))
-		}
-		lines := []string{
-			fmt.Sprintf(" %s · Node: %s · IP: %s · Age: %s · Ready: %d/%d · Restarts: %d",
-				theme.StyleFG(col).Bold(true).Render("● "+pod.Status),
-				emptyDash(pod.Node), emptyDash(pod.IP), emptyDash(pod.TimeSince),
-				pod.ReadyContainers, pod.TotalContainers, pod.Restarts),
-			"",
-			podCPULine,
-			podMemLine,
-			fmt.Sprintf(" %s CPU %.1f%% · MEM %.1f%% · IO %.1f%%",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "PSI Stalls")),
-				pod.PSI.CPUStallPct, pod.PSI.MemStallPct, pod.PSI.IOStallPct),
-		}
-		if pod.ResizeStatus != "" {
-			lines = append(lines, fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Resize")), pod.ResizeStatus))
-		}
-		if pod.DisruptionReason != "" {
-			lines = append(lines, fmt.Sprintf(" %s %s",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Disruption")),
-				theme.StyleFG(theme.Warn).Render(pod.DisruptionReason)))
-		}
-		if len(pod.ResourceClaims) > 0 {
-			lines = append(lines, fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "DRA Claims")), strings.Join(pod.ResourceClaims, ", ")))
-		}
-		if len(pod.VolumeUsages) > 0 {
-			var volParts []string
-			for _, v := range pod.VolumeUsages {
-				if v.HasUsage {
-					vc := theme.OK
-					if v.FillPct >= 95 {
-						vc = theme.Crit
-					} else if v.FillPct >= 85 {
-						vc = theme.Warn
-					}
-					volParts = append(volParts, fmt.Sprintf("%s %s", v.PVCName, theme.StyleFG(vc).Render(fmt.Sprintf("%.0f%%", v.FillPct))))
-				} else {
-					volParts = append(volParts, v.PVCName)
-				}
-			}
-			lines = append(lines, fmt.Sprintf(" %s %s", theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "PVCs")), strings.Join(volParts, " · ")))
-		}
-		if len(pod.FailingProbes) > 0 {
-			lines = append(lines, fmt.Sprintf(" %s %s",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "Probes")),
-				theme.StyleFG(theme.Warn).Render(fmt.Sprintf("%d failing probe(s)", len(pod.FailingProbes)))))
-		}
-		if pod.NetworkDropsPerSec > 0 || pod.NetworkErrorsPerSec > 0 {
-			lines = append(lines, fmt.Sprintf(" %s drops %.1f/s · errs %.1f/s",
-				theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-12s", "NetErr")), pod.NetworkDropsPerSec, pod.NetworkErrorsPerSec))
-		}
-		return sliceScroll(lines, im.scrollLine, bodyH)
+		return im.renderPodInfo(theme, snap, hist, pod, innerW, bodyH)
 	case 1:
-		cols := []bt.TableColumn{
-			{Title: "CONTAINER", Width: 20, FlexWeight: 2, Priority: 0},
-			{Title: "CPU", Width: 8, AlignRight: true, Priority: 0},
-			{Title: "MEM", Width: 9, AlignRight: true, Priority: 0},
-			{Title: "THROTTLE", Width: 9, AlignRight: true, Priority: 0},
-			{Title: "RST", Width: 5, AlignRight: true, Priority: 0},
-		}
-		rows := make([]bt.TableRow, 0, len(pod.Containers))
-		for _, c := range pod.Containers {
-			throtStr := fmt.Sprintf("%.1f%%", c.CPUThrottledPct)
-			if c.CPUThrottledPct >= 25 {
-				throtStr = theme.StyleFG(theme.Crit).Bold(true).Render(throtStr)
-			} else if c.CPUThrottledPct >= 10 {
-				throtStr = theme.StyleFG(theme.Warn).Render(throtStr)
-			}
-			rstStr := fmt.Sprintf("%d", c.RestartCount)
-			if c.RestartCount >= 5 {
-				rstStr = theme.StyleFG(theme.Crit).Bold(true).Render(rstStr)
-			} else if c.RestartCount > 0 {
-				rstStr = theme.StyleFG(theme.Warn).Render(rstStr)
-			}
-			rows = append(rows, bt.TableRow{
-				Cells: []string{
-					c.Name,
-					fmt.Sprintf("%dm", c.UsageCPUMillis),
-					format.Bytes(c.UsageMemBytes),
-					throtStr,
-					rstStr,
-				},
-			})
-		}
-		return bt.RenderTable(theme, cols, rows, bt.TableOpts{
-			Width:     innerW,
-			Height:    bodyH,
-			Selected:  im.containerIdx,
-			Focused:   true,
-			SortCol:   -1,
-			EmptyText: "No container metrics available",
-		})
-	case 2:
 		im.ensureLogStream(snap)
 		return im.logView.View(theme, innerW, bodyH)
-	case 3:
+	case 2:
 		return im.renderScopedEvents(theme, snap, "Pod", pod.Namespace, pod.Name, innerW, bodyH)
-	case 4:
+	case 3:
 		return im.renderObjectYAML(theme, "Pod", pod.Namespace, pod.Name, func() string { return synthesizePodYAML(pod) }, innerW, bodyH)
 	}
 	return ""
+}
+
+func (im *InspectorModal) renderPodInfo(theme bt.Theme, snap *snapshot.Snapshot, hist *history.Store, pod snapshot.PodData, innerW, bodyH int) string {
+	insightH, metaH, chartsH, containersH := im.podInfoLayout(innerW, bodyH, snap)
+
+	var sections []string
+	if insightH > 0 {
+		sections = append(sections, renderPodInsightBox(theme, innerW, snap, pod))
+	}
+	if metaH > 0 {
+		sections = append(sections, renderPodMetaSection(theme, innerW, metaH, snap, pod))
+	}
+	if chartsH > 0 {
+		sections = append(sections, renderPodChartsSection(theme, innerW, chartsH, hist, pod))
+	}
+	if containersH > 0 {
+		sections = append(sections, im.renderPodContainersSection(theme, innerW, containersH, snap, pod))
+	}
+	return normalizeBlockHeight(strings.Join(sections, "\n"), innerW, bodyH)
+}
+
+func renderPodInsightBox(theme bt.Theme, w int, snap *snapshot.Snapshot, pod snapshot.PodData) string {
+	accent := theme.OK
+	glyph := "●"
+	text := "Healthy — pod running normally with no active warnings"
+
+	highFillPVC := ""
+	highFillPct := 0.0
+	for _, v := range pod.VolumeUsages {
+		if v.HasUsage && v.FillPct >= 85 && v.FillPct > highFillPct {
+			highFillPct = v.FillPct
+			highFillPVC = v.PVCName
+		}
+	}
+
+	switch {
+	case isUnhealthyPodStatus(pod.Status):
+		accent = theme.Crit
+		glyph = "✕"
+		text = fmt.Sprintf("%s (%d restarts) — press 2 for Logs · 3 for Events", pod.Status, pod.Restarts)
+	case len(pod.FailingProbes) > 0:
+		accent = theme.Warn
+		glyph = "▲"
+		fp := pod.FailingProbes[0]
+		probeDesc := strings.TrimSpace(fp.ProbeType)
+		if probeDesc == "" {
+			probeDesc = "probe"
+		}
+		ctrDesc := strings.TrimSpace(fp.Container)
+		if ctrDesc == "" {
+			ctrDesc = pod.Name
+		}
+		if fp.FailureCount > 0 {
+			text = fmt.Sprintf("%s probe failing on %s (%.0f fails) — press 2 for Logs · 3 for Events", probeDesc, ctrDesc, fp.FailureCount)
+		} else {
+			text = fmt.Sprintf("%s probe failing on %s — press 2 for Logs · 3 for Events", probeDesc, ctrDesc)
+		}
+	case pod.DisruptionReason != "":
+		accent = theme.Warn
+		glyph = "▲"
+		text = fmt.Sprintf("Disruption: %s — press 3 for Events", pod.DisruptionReason)
+	case pod.CPUThrottledPct >= 25:
+		accent = theme.Crit
+		glyph = "✕"
+		text = fmt.Sprintf("Heavy CPU throttling (%.1f%%) — CPU limit likely too tight", pod.CPUThrottledPct)
+	case pod.CPUThrottledPct >= 10:
+		accent = theme.Warn
+		glyph = "▲"
+		text = fmt.Sprintf("Elevated CPU throttling (%.1f%%) — review container CPU limits", pod.CPUThrottledPct)
+	case highFillPVC != "":
+		accent = theme.Warn
+		if highFillPct >= 95 {
+			accent = theme.Crit
+		}
+		glyph = "▲"
+		text = fmt.Sprintf("Mounted PVC %s at %.0f%% capacity — resize or free disk space", highFillPVC, highFillPct)
+	case pod.Restarts >= 5:
+		accent = theme.Warn
+		glyph = "▲"
+		text = fmt.Sprintf("%d container restarts — press 2 for Logs · 3 for Events", pod.Restarts)
+	case !isMetricsDisabled(snap) && pod.RequestedMemoryBytes > 0 && pod.UsageMemoryBytes > pod.RequestedMemoryBytes*15/10:
+		accent = theme.Warn
+		glyph = "▲"
+		pct := float64(pod.UsageMemoryBytes) / float64(pod.RequestedMemoryBytes) * 100
+		text = fmt.Sprintf("Memory (%s) is %.0f%% of request (%s) — risk of OOM under node pressure",
+			format.Bytes(pod.UsageMemoryBytes), pct, format.Bytes(pod.RequestedMemoryBytes))
+	case !isMetricsDisabled(snap) && (pod.UsageCPUMillis >= 250 || pod.UsageMemoryBytes >= 256*1024*1024):
+		accent = theme.Accent
+		glyph = "◆"
+		text = fmt.Sprintf("Top resource consumer (%dm CPU · %s MEM) — press 2 for Logs", pod.UsageCPUMillis, format.Bytes(pod.UsageMemoryBytes))
+	}
+
+	boxTheme := theme
+	if !theme.Monochrome {
+		boxTheme.BorderFocus = accent
+		boxTheme.TitleFocus = accent
+	}
+	boxW := max(20, w-2)
+	body := " " + theme.StyleFG(accent).Bold(true).Render(glyph) + " " + theme.StyleFG(theme.Text).Bold(accent == theme.Crit).Render(text)
+	panel := bt.RenderPanel(boxTheme, bt.PanelOpts{
+		Title:   "Insight",
+		Width:   boxW,
+		Height:  3,
+		Focused: true,
+	}, body)
+	lines := strings.Split(panel, "\n")
+	for i, l := range lines {
+		lines[i] = " " + l
+	}
+	return strings.Join(lines, "\n")
+}
+
+func renderPodMetaSection(theme bt.Theme, w, h int, snap *snapshot.Snapshot, pod snapshot.PodData) string {
+	reqOnly := isMetricsDisabled(snap)
+	sep := theme.StyleFG(theme.Subtle).Render(" · ")
+	div := theme.StyleFG(theme.Border).Render(" │ ")
+	if theme.Monochrome {
+		div = " │ "
+	}
+
+	rstStyle := theme.StyleFG(theme.Text)
+	if pod.Restarts >= 5 {
+		rstStyle = theme.StyleFG(theme.Crit).Bold(true)
+	} else if pod.Restarts > 0 {
+		rstStyle = theme.StyleFG(theme.Warn)
+	}
+	ageStr := emptyDash(strings.TrimSpace(pod.TimeSince))
+
+	// Left column: Pod identity & lifecycle metadata.
+	pvcSummary := ""
+	if len(pod.VolumeUsages) > 0 {
+		var volParts []string
+		for _, v := range pod.VolumeUsages {
+			if v.HasUsage {
+				vc := theme.OK
+				if v.FillPct >= 95 {
+					vc = theme.Crit
+				} else if v.FillPct >= 85 {
+					vc = theme.Warn
+				}
+				volParts = append(volParts, fmt.Sprintf("%s %s", v.PVCName, theme.StyleFG(vc).Render(fmt.Sprintf("%.0f%%", v.FillPct))))
+			} else {
+				volParts = append(volParts, v.PVCName)
+			}
+		}
+		pvcSummary = strings.Join(volParts, " · ")
+	}
+
+	left3 := fmt.Sprintf(" %s %d vols · %d mounts",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-10s", "Storage")),
+		pod.Volumes, pod.VolMounts)
+	if pvcSummary != "" && pod.DisruptionReason != "" {
+		left3 = fmt.Sprintf(" %s %s · %s %s",
+			theme.StyleFG(theme.Muted).Render("PVCs"), pvcSummary,
+			theme.StyleFG(theme.Muted).Render("Disruption"), theme.StyleFG(theme.Warn).Render(pod.DisruptionReason))
+	} else if pod.DisruptionReason != "" {
+		left3 = fmt.Sprintf(" %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-10s", "Disruption")),
+			theme.StyleFG(theme.Warn).Render(pod.DisruptionReason))
+	} else if pvcSummary != "" {
+		left3 = fmt.Sprintf(" %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-10s", "PVCs")),
+			pvcSummary)
+	} else if pod.ResizeStatus != "" {
+		left3 = fmt.Sprintf(" %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-10s", "Resize")),
+			pod.ResizeStatus)
+	} else if len(pod.ResourceClaims) > 0 {
+		left3 = fmt.Sprintf(" %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-10s", "DRA Claims")),
+			strings.Join(pod.ResourceClaims, ", "))
+	}
+
+	left := []string{
+		fmt.Sprintf(" %s %s%s%s %d/%d%s%s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-10s", "Status")),
+			stylePodStatus(theme, pod.Status), sep,
+			theme.StyleFG(theme.Muted).Render("Ready"), pod.ReadyContainers, pod.TotalContainers, sep,
+			theme.StyleFG(theme.Muted).Render("Restarts"), rstStyle.Render(fmt.Sprintf("%d", pod.Restarts))),
+		fmt.Sprintf(" %s %s%s%s %s%s%s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-10s", "Node")),
+			theme.StyleFG(theme.Text).Render(emptyDash(pod.Node)), sep,
+			theme.StyleFG(theme.Muted).Render("IP"), emptyDash(pod.IP), sep,
+			theme.StyleFG(theme.Muted).Render("Age"), ageStr),
+		left3,
+	}
+
+	// Right column: CPU, Memory, PSI/Probes/NetErr.
+	cpuLine := fmt.Sprintf(" %s %dm / %dm req%s%s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "CPU")),
+		pod.UsageCPUMillis, pod.RequestedCPUMillis, sep,
+		theme.StyleFG(theme.Muted).Render("Throttle"), styleThrottlePct(theme, pod.CPUThrottledPct))
+	memLine := fmt.Sprintf(" %s %s / %s req",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "Memory")),
+		format.Bytes(pod.UsageMemoryBytes), format.Bytes(pod.RequestedMemoryBytes))
+	if reqOnly {
+		cpuLine = fmt.Sprintf(" %s %dm requested · %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "CPU Req")),
+			pod.RequestedCPUMillis, theme.StyleFG(theme.Muted).Render("metrics disabled"))
+		memLine = fmt.Sprintf(" %s %s requested · %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "MEM Req")),
+			format.Bytes(pod.RequestedMemoryBytes), theme.StyleFG(theme.Muted).Render("metrics disabled"))
+	}
+
+	right3 := fmt.Sprintf(" %s %s",
+		theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "PSI")),
+		theme.StyleFG(theme.Muted).Render("n/a"))
+	if pod.NodePSIKernelSupported || maxPSIPct(pod.PSI) > 0 || (snap != nil && strings.EqualFold(snap.Cluster.MetricsSource, "prometheus")) {
+		right3 = fmt.Sprintf(" %s C %s · M %s · IO %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "PSI")),
+			stylePSIPct(theme, pod.PSI.CPUStallPct),
+			stylePSIPct(theme, pod.PSI.MemStallPct),
+			stylePSIPct(theme, pod.PSI.IOStallPct))
+	}
+	if len(pod.FailingProbes) > 0 {
+		fp := pod.FailingProbes[0]
+		probeTxt := fmt.Sprintf("%s (%s: %.0f fails)", emptyDash(fp.ProbeType), emptyDash(fp.Container), fp.FailureCount)
+		if fp.FailureCount <= 0 {
+			probeTxt = fmt.Sprintf("%s (%s)", emptyDash(fp.ProbeType), emptyDash(fp.Container))
+		}
+		if len(pod.FailingProbes) > 1 {
+			probeTxt += fmt.Sprintf(" +%d", len(pod.FailingProbes)-1)
+		}
+		right3 = fmt.Sprintf(" %s %s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "Probes")),
+			theme.StyleFG(theme.Warn).Bold(true).Render(probeTxt))
+	} else if pod.NetworkDropsPerSec > 0 || pod.NetworkErrorsPerSec > 0 {
+		right3 = fmt.Sprintf(" %s drops %.1f/s · errs %.1f/s",
+			theme.StyleFG(theme.Muted).Render(fmt.Sprintf("%-8s", "NetErr")),
+			pod.NetworkDropsPerSec, pod.NetworkErrorsPerSec)
+	}
+
+	right := []string{cpuLine, memLine, right3}
+
+	if w < 78 {
+		lines := append(left, right...)
+		return normalizeBlockHeight(strings.Join(lines, "\n"), w, h)
+	}
+	leftW := (w - 3) / 2
+	rightW := w - 3 - leftW
+	rows := make([]string, len(left))
+	for i := range left {
+		rows[i] = bt.FitLine(left[i], leftW) + div + bt.FitLine(right[i], rightW)
+	}
+	return normalizeBlockHeight(strings.Join(rows, "\n")+"\n", w, h)
+}
+
+func renderPodChartsSection(theme bt.Theme, w, h int, hist *history.Store, pod snapshot.PodData) string {
+	var ps history.PodSeries
+	if hist != nil {
+		ps = hist.ExtractPod(pod.Namespace+"/"+pod.Name, 5*time.Minute)
+	}
+	cpuSeries := ps.CPU
+	if len(cpuSeries) == 0 {
+		cpuSeries = []float64{float64(pod.UsageCPUMillis)}
+	}
+	memSeries := ps.Mem
+	if len(memSeries) == 0 {
+		memSeries = []float64{float64(pod.UsageMemoryBytes)}
+	}
+
+	// Scale CPU chart cleanly above both peak usage and requested CPU.
+	cpuPeak := math.Max(ps.PeakCPU, float64(pod.UsageCPUMillis))
+	cpuMax := niceScale(math.Max(cpuPeak, float64(pod.RequestedCPUMillis))*1.25, 50)
+	cpuRefVal := 0.0
+	cpuRefLbl := ""
+	if pod.RequestedCPUMillis > 0 {
+		cpuRefVal = float64(pod.RequestedCPUMillis)
+		cpuRefLbl = fmt.Sprintf("req %dm", pod.RequestedCPUMillis)
+	}
+
+	// Scale Memory chart cleanly above both peak usage and requested memory.
+	memPeak := math.Max(ps.PeakMem, float64(pod.UsageMemoryBytes))
+	memMax := niceScale(math.Max(memPeak, float64(pod.RequestedMemoryBytes))*1.25, 32*1024*1024)
+	memRefVal := 0.0
+	memRefLbl := ""
+	if pod.RequestedMemoryBytes > 0 {
+		memRefVal = float64(pod.RequestedMemoryBytes)
+		memRefLbl = "req " + format.Bytes(pod.RequestedMemoryBytes)
+	}
+
+	// 1-cell side padding + 1-cell gap between left and right chart panels.
+	availW := max(24, w-2)
+	leftW := (availW - 1) / 2
+	rightW := availW - 1 - leftW
+
+	cpuChart := bt.RenderAreaChart(theme, cpuSeries, bt.AreaChartOpts{
+		Width:        max(10, leftW-2),
+		Height:       max(2, h-2),
+		MaxValue:     cpuMax,
+		YTopLabel:    fmt.Sprintf("%.0fm", cpuMax),
+		YMidLabel:    fmt.Sprintf("%.0fm", cpuMax/2),
+		YBotLabel:    "0m",
+		XStartLabel:  "5m",
+		XEndLabel:    "now",
+		ShowGrid:     true,
+		RefLineValue: cpuRefVal,
+		RefLineLabel: cpuRefLbl,
+	})
+	cpuPanel := bt.RenderPanel(theme, bt.PanelOpts{
+		Title:      fmt.Sprintf("CPU %dm", pod.UsageCPUMillis),
+		RightTitle: fmt.Sprintf("peak %.0fm", cpuPeak),
+		Width:      leftW,
+		Height:     h,
+	}, cpuChart)
+
+	memChart := bt.RenderAreaChart(theme, memSeries, bt.AreaChartOpts{
+		Width:        max(10, rightW-2),
+		Height:       max(2, h-2),
+		MaxValue:     memMax,
+		YTopLabel:    format.Bytes(int64(memMax)),
+		YMidLabel:    format.Bytes(int64(memMax / 2)),
+		YBotLabel:    "0B",
+		XStartLabel:  "5m",
+		XEndLabel:    "now",
+		ShowGrid:     true,
+		RefLineValue: memRefVal,
+		RefLineLabel: memRefLbl,
+	})
+	memPanel := bt.RenderPanel(theme, bt.PanelOpts{
+		Title:      "Memory " + format.Bytes(pod.UsageMemoryBytes),
+		RightTitle: "peak " + format.Bytes(int64(memPeak)),
+		Width:      rightW,
+		Height:     h,
+	}, memChart)
+
+	joined := lipgloss.JoinHorizontal(lipgloss.Top, " ", cpuPanel, " ", memPanel)
+	return normalizeBlockHeight(joined, w, h)
+}
+
+func (im *InspectorModal) renderPodContainersSection(theme bt.Theme, w, h int, snap *snapshot.Snapshot, pod snapshot.PodData) string {
+	if len(pod.Containers) == 0 {
+		im.containerIdx = 0
+	} else if im.containerIdx >= len(pod.Containers) {
+		im.containerIdx = len(pod.Containers) - 1
+	}
+
+	reqOnly := isMetricsDisabled(snap)
+	hdrLeft := " " + theme.StyleFG(theme.Accent).Bold(true).Render(fmt.Sprintf("Containers (%d)", len(pod.Containers)))
+	hdrRight := theme.StyleFG(theme.Subtle).Render("↑/↓ select · Enter → Logs ")
+	gap := max(1, w-lipgloss.Width(hdrLeft)-lipgloss.Width(hdrRight))
+	headerStrip := bt.FitLine(hdrLeft+strings.Repeat(" ", gap)+hdrRight, w)
+
+	cols := []bt.TableColumn{
+		{Title: "CONTAINER", Width: 20, FlexWeight: 2, Priority: 0},
+		{Title: "CPU", Width: 8, AlignRight: true, Priority: 0},
+		{Title: "MEM", Width: 9, AlignRight: true, Priority: 0},
+		{Title: "THROTTLE", Width: 9, AlignRight: true, Priority: 0},
+		{Title: "RST", Width: 5, AlignRight: true, Priority: 0},
+	}
+	rows := make([]bt.TableRow, 0, len(pod.Containers))
+	for _, c := range pod.Containers {
+		cpuCell := fmt.Sprintf("%dm", c.UsageCPUMillis)
+		memCell := format.Bytes(c.UsageMemBytes)
+		if reqOnly {
+			cpuCell = theme.StyleFG(theme.Muted).Render("n/a")
+			memCell = theme.StyleFG(theme.Muted).Render("n/a")
+		}
+		rstStr := fmt.Sprintf("%d", c.RestartCount)
+		if c.RestartCount >= 5 {
+			rstStr = theme.StyleFG(theme.Crit).Bold(true).Render(rstStr)
+		} else if c.RestartCount > 0 {
+			rstStr = theme.StyleFG(theme.Warn).Render(rstStr)
+		}
+		rows = append(rows, bt.TableRow{
+			Cells: []string{
+				theme.StyleFG(theme.Text).Render(c.Name),
+				cpuCell,
+				memCell,
+				styleThrottlePct(theme, c.CPUThrottledPct),
+				rstStr,
+			},
+		})
+	}
+
+	tbl := bt.RenderTable(theme, cols, rows, bt.TableOpts{
+		Width:     w,
+		Height:    max(2, h-1),
+		Selected:  im.containerIdx,
+		Focused:   true,
+		SortCol:   -1,
+		EmptyText: "No container telemetry available",
+	})
+	return normalizeBlockHeight(headerStrip+"\n"+tbl, w, h)
+}
+
+func niceScale(v, floor float64) float64 {
+	if v < floor {
+		return floor
+	}
+	return v
 }
 
 func (im *InspectorModal) renderWorkloadBody(theme bt.Theme, snap *snapshot.Snapshot, innerW, bodyH int) string {

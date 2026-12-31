@@ -43,3 +43,29 @@ func TestStore_PushWindowAndExtract(t *testing.T) {
 		t.Fatalf("unexpected TopNodes: %v", series.TopNodes)
 	}
 }
+
+func TestStore_PodSeriesAndPruning(t *testing.T) {
+	store := NewStore(10)
+	base := time.Date(2026, 12, 31, 4, 0, 0, 0, time.UTC)
+
+	for i := 0; i < 4; i++ {
+		pods := []snapshot.PodData{
+			{Namespace: "kube-system", Name: "metrics-server", UsageCPUMillis: int64(10 + i*5), UsageMemoryBytes: int64((20 + i*2) * 1024 * 1024)},
+		}
+		if i < 2 {
+			pods = append(pods, snapshot.PodData{Namespace: "default", Name: "ephemeral-pod", UsageCPUMillis: 50, UsageMemoryBytes: 64 * 1024 * 1024})
+		}
+		store.PushSnapshot(&snapshot.Snapshot{
+			Timestamp: base.Add(time.Duration(i) * 30 * time.Second),
+			Pods:      pods,
+		})
+	}
+
+	ps := store.ExtractPod("kube-system/metrics-server", 5*time.Minute)
+	if len(ps.CPU) != 4 || ps.PeakCPU != 25 {
+		t.Fatalf("ExtractPod metrics-server = len:%d peakCPU:%.0f, want len:4 peakCPU:25", len(ps.CPU), ps.PeakCPU)
+	}
+	if gone := store.ExtractPod("default/ephemeral-pod", 5*time.Minute); len(gone.CPU) != 0 {
+		t.Fatalf("expected deleted pod history to be pruned, got %d samples", len(gone.CPU))
+	}
+}
