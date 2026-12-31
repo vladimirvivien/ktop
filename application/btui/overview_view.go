@@ -352,6 +352,12 @@ func (p *OverviewPage) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	}
 
 	switch msg.String() {
+	case "c":
+		return true, func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownCPU} }
+	case "m":
+		return true, func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownMemory} }
+	case "p":
+		return true, func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownPressure} }
 	case "t":
 		p.windowIdx = (p.windowIdx + 1) % len(overviewTimeWindows)
 		return true, nil
@@ -492,9 +498,8 @@ func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
 
 	lay := p.computeLayout(bodyW, bodyH)
 
-	// Only Hotspots is selectable/inspectable on the Telemetry Wall; clicking
-	// non-interactive telemetry panels never steals focus or opens an Inspector.
-	if lay.hotRect.Contains(x, y) {
+	switch {
+	case lay.hotRect.Contains(x, y):
 		// CompactHeader table occupies row 0 inside border, so data rows start at relY >= 2.
 		bodyH := max(1, lay.hotRect.H-3)
 		start := p.hotspotScrollStart(bodyH)
@@ -510,6 +515,21 @@ func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
 			if isDouble {
 				return p.openSelectedHotspot()
 			}
+		}
+	case lay.cpuRect.Contains(x, y):
+		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownCPU} }
+	case lay.memRect.Contains(x, y):
+		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownMemory} }
+	case lay.psiRect.Contains(x, y):
+		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownPressure} }
+	case lay.netRect.Contains(x, y):
+		return func() tea.Msg { return SwitchTabMsg{TabID: "network"} }
+	case lay.diskRect.Contains(x, y):
+		return func() tea.Msg { return SwitchTabMsg{TabID: "storage"} }
+	case lay.summaryRect.Contains(x, y):
+		// Signal pills sit on inner row 2 (y == summaryRect.Y + 3).
+		if y == lay.summaryRect.Y+3 {
+			return p.handleSignalPillClick(x, lay.summaryRect.W)
 		}
 	}
 	return nil
@@ -598,6 +618,7 @@ func (p *OverviewPage) KeyHints() []bt.KeyHint {
 	}
 	return []bt.KeyHint{
 		{Key: "v", Label: "tables"},
+		{Key: "c/m/p", Label: "detail"},
 		{Key: "t", Label: overviewTimeWindows[p.windowIdx].label},
 		{Key: "y", Label: scaleLbl},
 		{Key: "g", Label: "nodes"},
@@ -971,40 +992,115 @@ func (p *OverviewPage) renderSummaryPanel(theme bt.Theme, w, h int, snap *snapsh
 	}, strings.Join(rows, "\n"))
 }
 
-func (p *OverviewPage) buildSignalPills(theme bt.Theme, snap *snapshot.Snapshot) string {
+type signalPill struct {
+	text       string
+	rendered   string
+	tabID      string
+	breakdown  *BreakdownKind
+}
+
+func (p *OverviewPage) signalPills(theme bt.Theme, snap *snapshot.Snapshot) []signalPill {
+	if snap == nil {
+		return nil
+	}
 	s := snap.Summary
-	var pills []string
+	var pills []signalPill
+	pressKind := BreakdownPressure
 	if s.CrashLoopPods > 0 {
-		pills = append(pills, theme.StyleFG(theme.Crit).Bold(true).Render(fmt.Sprintf("✕ %d CrashLoop", s.CrashLoopPods)))
+		txt := fmt.Sprintf("✕ %d CrashLoop", s.CrashLoopPods)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Crit).Bold(true).Render(txt), tabID: "pods"})
 	}
 	if s.OOMKillCount > 0 {
-		pills = append(pills, theme.StyleFG(theme.Crit).Bold(true).Render(fmt.Sprintf("✕ %d OOM", s.OOMKillCount)))
+		txt := fmt.Sprintf("✕ %d OOM", s.OOMKillCount)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Crit).Bold(true).Render(txt), tabID: "pods"})
 	}
 	if s.ProbeFailingPods > 0 {
-		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d ProbeFail", s.ProbeFailingPods)))
+		txt := fmt.Sprintf("▲ %d ProbeFail", s.ProbeFailingPods)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Warn).Render(txt), tabID: "pods"})
 	}
 	if s.NodePressureCount > 0 {
-		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d Pressured", s.NodePressureCount)))
+		txt := fmt.Sprintf("▲ %d Pressured", s.NodePressureCount)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Warn).Render(txt), breakdown: &pressKind})
 	}
 	if s.KSMHPAsLimited > 0 {
-		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d HPA Max", s.KSMHPAsLimited)))
+		txt := fmt.Sprintf("▲ %d HPA Max", s.KSMHPAsLimited)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Warn).Render(txt), tabID: "workloads"})
 	}
 	if snap.Storage != nil && snap.Storage.Summary.HighFillCount > 0 {
-		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d PVC>=85%%", snap.Storage.Summary.HighFillCount)))
+		txt := fmt.Sprintf("▲ %d PVC>=85%%", snap.Storage.Summary.HighFillCount)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Warn).Render(txt), tabID: "storage"})
 	}
 	if snap.Network != nil && snap.Network.Summary.ZeroEndpointServices > 0 {
-		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d 0-EP Svc", snap.Network.Summary.ZeroEndpointServices)))
+		txt := fmt.Sprintf("▲ %d 0-EP Svc", snap.Network.Summary.ZeroEndpointServices)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Warn).Render(txt), tabID: "network"})
 	}
 	if snap.Events != nil && snap.Events.Summary.WarningCount > 0 && len(pills) < 3 {
-		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ %d Warn", snap.Events.Summary.WarningCount)))
+		txt := fmt.Sprintf("▲ %d Warn", snap.Events.Summary.WarningCount)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Warn).Render(txt), tabID: "events"})
 	}
 	if s.AvgNodeCPUStallPct >= 5.0 {
-		pills = append(pills, theme.StyleFG(theme.Warn).Render(fmt.Sprintf("▲ CPU Stall %.1f%%", s.AvgNodeCPUStallPct)))
+		txt := fmt.Sprintf("▲ CPU Stall %.1f%%", s.AvgNodeCPUStallPct)
+		pills = append(pills, signalPill{text: txt, rendered: theme.StyleFG(theme.Warn).Render(txt), breakdown: &pressKind})
 	}
+	return pills
+}
+
+func (p *OverviewPage) buildSignalPills(theme bt.Theme, snap *snapshot.Snapshot) string {
+	pills := p.signalPills(theme, snap)
 	if len(pills) == 0 {
 		return theme.StyleFG(theme.OK).Render("● All clear")
 	}
-	return strings.Join(pills, theme.StyleFG(theme.Subtle).Render(" · "))
+	rendered := make([]string, len(pills))
+	for i, sp := range pills {
+		rendered[i] = sp.rendered
+	}
+	return strings.Join(rendered, theme.StyleFG(theme.Subtle).Render(" · "))
+}
+
+func (p *OverviewPage) handleSignalPillClick(x, summaryW int) tea.Cmd {
+	if p.lastSnap == nil {
+		return nil
+	}
+	theme := p.lastTheme
+	if !p.hasTheme {
+		theme = bt.ResolveTheme(bt.ThemeDark, true)
+	}
+	pills := p.signalPills(theme, p.lastSnap)
+	if len(pills) == 0 {
+		return nil
+	}
+	// Border (1) + " Signals " (1 + 7 + 1 = 9) => pills start at x = 10.
+	curX := 10
+	maxX := summaryW - 1
+	if summaryW >= 108 {
+		maxX = 1 + (summaryW-2-6)*33/100
+	} else if summaryW >= 74 {
+		maxX = 1 + (summaryW-2-3)/2
+	}
+	if x < curX || x >= maxX {
+		return nil
+	}
+	const sepW = 3 // " · "
+	for i, sp := range pills {
+		pw := lipgloss.Width(sp.text)
+		endX := min(maxX, curX+pw)
+		if x >= curX && x < endX {
+			if sp.breakdown != nil {
+				k := *sp.breakdown
+				return func() tea.Msg { return OpenBreakdownMsg{Kind: k} }
+			}
+			if sp.tabID != "" {
+				id := sp.tabID
+				return func() tea.Msg { return SwitchTabMsg{TabID: id} }
+			}
+			return nil
+		}
+		curX += pw
+		if i < len(pills)-1 {
+			curX += sepW
+		}
+	}
+	return nil
 }
 
 // renderStatusRatioRow renders an aligned status row with a compact colorized

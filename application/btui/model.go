@@ -82,6 +82,7 @@ type RootModel struct {
 	history *history.Store
 
 	inspector          *InspectorModal
+	breakdown          *BreakdownModal
 	helpOpen           bool
 	nsPicker           *NamespacePicker
 	yamlLookup         YAMLResolver
@@ -382,6 +383,23 @@ func (m *RootModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.inspector = NewInspectorModal(msg.Target, m.yamlLookup, m.logStarter, m.logSend, m.demoMode)
 		return m, nil
 
+	case OpenBreakdownMsg:
+		if m.inspector != nil {
+			m.inspector.Close()
+			m.inspector = nil
+		}
+		m.breakdown = NewBreakdownModal(msg.Kind)
+		return m, nil
+
+	case SwitchTabMsg:
+		if m.inspector != nil {
+			m.inspector.Close()
+			m.inspector = nil
+		}
+		m.breakdown = nil
+		m.selectPageByID(msg.TabID)
+		return m, nil
+
 	case SnapshotMsg:
 		if msg.Snapshot != nil {
 			m.statusText = ""
@@ -578,6 +596,17 @@ func (m *RootModel) handleKey(msg tea.KeyPressMsg) (tea.Model, tea.Cmd) {
 		return m, cmd
 	}
 
+	if m.breakdown != nil {
+		if k == "q" {
+			return m, tea.Quit
+		}
+		closed, cmd := m.breakdown.HandleKey(msg, m.snap)
+		if closed {
+			m.breakdown = nil
+		}
+		return m, cmd
+	}
+
 	// When the active page has an inline filter or modal picker open, route all
 	// keystrokes directly to the page so typing never triggers global shortcuts.
 	if page := m.activePage(); page != nil && page.IsEditing() {
@@ -707,6 +736,14 @@ func (m *RootModel) handleMouseClick(msg tea.MouseClickMsg) (tea.Model, tea.Cmd)
 		return m, cmd
 	}
 
+	if m.breakdown != nil {
+		closed, cmd := m.breakdown.HandleMouseClick(msg.X, msg.Y, w, h, m.snap)
+		if closed {
+			m.breakdown = nil
+		}
+		return m, cmd
+	}
+
 	tabH := m.tabBarHeight(h)
 	topChromeH := 1 + tabH
 
@@ -738,6 +775,10 @@ func (m *RootModel) handleMouseWheel(msg tea.MouseWheelMsg) (tea.Model, tea.Cmd)
 
 	if m.inspector != nil {
 		m.inspector.HandleMouseWheel(up, h)
+		return m, nil
+	}
+	if m.breakdown != nil {
+		m.breakdown.HandleMouseWheel(up, m.snap)
 		return m, nil
 	}
 
@@ -1025,6 +1066,9 @@ func (m *RootModel) View() tea.View {
 	} else if m.inspector != nil && m.snap != nil {
 		modal := m.inspector.View(m.theme, w, h, m.snap)
 		content = bt.CompositeModal(m.theme, content, modal, w, h)
+	} else if m.breakdown != nil && m.snap != nil {
+		modal := m.breakdown.View(m.theme, w, h, m.snap, m.history)
+		content = bt.CompositeModal(m.theme, content, modal, w, h)
 	} else if !m.showStartupToast() {
 		if page := m.activePage(); page != nil {
 			if ov := page.RenderOverlay(m.theme, w, h); ov != "" {
@@ -1220,6 +1264,11 @@ func (m *RootModel) keyHints() []bt.KeyHint {
 		if !m.inspector.IsEditing() {
 			hints = append(hints, bt.KeyHint{Key: "q", Label: "quit"})
 		}
+		return hints
+	}
+	if m.breakdown != nil {
+		hints := append([]bt.KeyHint(nil), m.breakdown.KeyHints()...)
+		hints = append(hints, bt.KeyHint{Key: "q", Label: "quit"})
 		return hints
 	}
 	var hints []bt.KeyHint

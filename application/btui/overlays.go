@@ -47,6 +47,7 @@ func RenderHelpModal(theme bt.Theme, screenW, screenH int) string {
 		"",
 		sec("Overview ([1])"),
 		row("v", "Toggle Telemetry Wall ↔ Classic Tables"),
+		row("c / m / p", "CPU / Memory / Pressure breakdown modal"),
 		row("t", "Cycle time window (5m / 15m / 1h)"),
 		row("y", "Toggle auto-Y / 100% chart ceiling"),
 		row("g", "Toggle per-node CPU/MEM overlay"),

@@ -80,6 +80,26 @@ type OpenInspectorMsg struct {
 	Target InspectorTarget
 }
 
+// BreakdownKind identifies which contextual Overview breakdown modal to display.
+type BreakdownKind uint8
+
+const (
+	BreakdownCPU BreakdownKind = iota
+	BreakdownMemory
+	BreakdownPressure
+)
+
+// OpenBreakdownMsg requests opening a contextual telemetry breakdown modal from [1] Overview.
+type OpenBreakdownMsg struct {
+	Kind BreakdownKind
+}
+
+// SwitchTabMsg switches the active workspace tab (e.g. clicking Network I/O -> [6] Network,
+// Disk I/O -> [5] Storage, or clicking a Cluster Summary signal pill).
+type SwitchTabMsg struct {
+	TabID string
+}
+
 // ToastMsg requests displaying a transient toast banner from any page or modal.
 type ToastMsg struct {
 	Opts bt.ToastOpts

@@ -1224,3 +1224,138 @@ func TestRootModel_MidSessionMetricsServerDisconnectAndDismiss(t *testing.T) {
 		t.Fatalf("expected thin horizontal separator directly above footer keybar, got %q", lines[len(lines)-2])
 	}
 }
+
+func TestRootModel_OverviewBreakdownsAndPanelDrillDowns(t *testing.T) {
+	m := newDemoRoot(t, bt.ThemeDark, itheme.ColorModeTrueColor)
+	const W, H = 130, 38
+	m.Update(tea.WindowSizeMsg{Width: W, Height: H})
+
+	// 1. Hotkey 'c' -> CPU Breakdown modal -> Tab to Top Nodes -> Enter opens Node Inspector -> Esc back to Breakdown -> Esc back to Overview.
+	_, cmd := m.Update(tea.KeyPressMsg{Text: "c"})
+	if cmd == nil {
+		t.Fatal("expected 'c' on Overview to emit OpenBreakdownMsg(BreakdownCPU)")
+	}
+	m.Update(cmd())
+	if m.breakdown == nil || m.breakdown.kind != BreakdownCPU {
+		t.Fatalf("expected CPU BreakdownModal, got %+v", m.breakdown)
+	}
+	cpuView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"CPU Breakdown", "Top Pods", "Top Nodes"} {
+		if !strings.Contains(cpuView, want) {
+			t.Fatalf("expected %q in CPU Breakdown modal", want)
+		}
+	}
+	// Verify exact geometry.
+	if lines := strings.Split(m.View().Content, "\n"); len(lines) != H {
+		t.Fatalf("CPU Breakdown modal height = %d, want %d", len(lines), H)
+	}
+
+	// Switch to [2] Top Nodes tab and drill into selected Node Inspector.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyTab})
+	_, inspCmd := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if inspCmd == nil {
+		t.Fatal("expected Enter on Top Nodes row inside CPU Breakdown to open Node Inspector")
+	}
+	m.Update(inspCmd())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorNode {
+		t.Fatalf("expected InspectorNode from CPU Breakdown Top Nodes, got %+v", m.inspector)
+	}
+	// Esc closes Inspector and restores CPU Breakdown underneath.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.inspector != nil || m.breakdown == nil {
+		t.Fatalf("expected Esc from Inspector to restore CPU Breakdown modal")
+	}
+	// Second Esc closes CPU Breakdown back to Overview.
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	if m.breakdown != nil {
+		t.Fatal("expected Esc to close CPU Breakdown modal")
+	}
+
+	// 2. Hotkey 'm' -> Memory Breakdown modal.
+	_, cmd = m.Update(tea.KeyPressMsg{Text: "m"})
+	if cmd == nil {
+		t.Fatal("expected 'm' on Overview to emit OpenBreakdownMsg(BreakdownMemory)")
+	}
+	m.Update(cmd())
+	memView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Memory Breakdown", "OOMKills", "Top Pods", "Top Nodes"} {
+		if !strings.Contains(memView, want) {
+			t.Fatalf("expected %q in Memory Breakdown modal", want)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// 3. Hotkey 'p' -> Kernel Pressure Breakdown modal (Nodes PSI & Throttled Pods CFS).
+	_, cmd = m.Update(tea.KeyPressMsg{Text: "p"})
+	if cmd == nil {
+		t.Fatal("expected 'p' on Overview to emit OpenBreakdownMsg(BreakdownPressure)")
+	}
+	m.Update(cmd())
+	pressView := ansi.Strip(m.View().Content)
+	for _, want := range []string{"Kernel Pressure Breakdown", "Nodes (PSI & Conditions)", "Throttled Pods (CFS)"} {
+		if !strings.Contains(pressView, want) {
+			t.Fatalf("expected %q in Kernel Pressure Breakdown modal", want)
+		}
+	}
+	m.Update(tea.KeyPressMsg{Text: "2"})
+	_, throtInsp := m.Update(tea.KeyPressMsg{Code: tea.KeyEnter})
+	if throtInsp == nil {
+		t.Fatal("expected Enter on Throttled Pods row to open Pod Inspector")
+	}
+	m.Update(throtInsp())
+	if m.inspector == nil || m.inspector.target.Kind != InspectorPod {
+		t.Fatalf("expected InspectorPod from Throttled Pods tab, got %+v", m.inspector)
+	}
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	m.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+
+	// 4. Mouse clicks on Network I/O -> [6] Network, Disk I/O -> [5] Storage, and Signal pill -> [3] Pods.
+	ov := m.pages[0].(*OverviewPage)
+	topChromeH := 1 + m.tabBarHeight(H)
+	bodyH := H - topChromeH - m.footerSepHeight(H) - 1
+	lay := ov.computeLayout(W, bodyH)
+
+	_, netCmd := m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: lay.netRect.X + 4, Y: topChromeH + lay.netRect.Y + 2})
+	if netCmd == nil {
+		t.Fatal("expected click on Network I/O panel to emit SwitchTabMsg")
+	}
+	m.Update(netCmd())
+	if m.activePage().ID() != "network" {
+		t.Fatalf("expected click on Network I/O to switch to network tab, got %q", m.activePage().ID())
+	}
+
+	// Return to Overview, click Disk I/O -> Storage.
+	m.Update(tea.KeyPressMsg{Text: "1"})
+	_, diskCmd := m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: lay.diskRect.X + 4, Y: topChromeH + lay.diskRect.Y + 2})
+	if diskCmd == nil {
+		t.Fatal("expected click on Disk I/O panel to emit SwitchTabMsg")
+	}
+	m.Update(diskCmd())
+	if m.activePage().ID() != "storage" {
+		t.Fatalf("expected click on Disk I/O to switch to storage tab, got %q", m.activePage().ID())
+	}
+
+	// Return to Overview, click first Signal pill (CrashLoop in demo) -> Pods.
+	m.Update(tea.KeyPressMsg{Text: "1"})
+	_, pillCmd := m.Update(tea.MouseClickMsg{Button: tea.MouseLeft, X: 12, Y: topChromeH + lay.summaryRect.Y + 3})
+	if pillCmd == nil {
+		t.Fatal("expected click on CrashLoop signal pill to emit SwitchTabMsg")
+	}
+	m.Update(pillCmd())
+	if m.activePage().ID() != "pods" {
+		t.Fatalf("expected click on CrashLoop signal pill to jump to pods tab, got %q", m.activePage().ID())
+	}
+
+	// 5. Verify strict zero-color ANSI compliance under ColorModeNone for all 3 Breakdown modals.
+	mono := newDemoRoot(t, bt.ThemeMonochrome, itheme.ColorModeNone)
+	mono.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+	for _, k := range []string{"c", "m", "p"} {
+		_, c := mono.Update(tea.KeyPressMsg{Text: k})
+		mono.Update(c())
+		out := mono.View().Content
+		if strings.Contains(out, "\x1b[38;") || strings.Contains(out, "\x1b[48;") {
+			t.Fatalf("breakdown modal %q emitted ANSI color escapes under ColorModeNone", k)
+		}
+		mono.Update(tea.KeyPressMsg{Code: tea.KeyEsc})
+	}
+}
