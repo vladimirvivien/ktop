@@ -17,6 +17,17 @@ import (
 	"github.com/vladimirvivien/ktop/ui/bt"
 )
 
+type overviewFocus int
+
+const (
+	focusHotspots overviewFocus = iota
+	focusPSI
+	focusCPU
+	focusMem
+	focusNet
+	focusDisk
+)
+
 type hotspotKind int
 
 const (
@@ -73,6 +84,7 @@ const (
 type OverviewPage struct {
 	mode        overviewMode
 	metricsNone bool
+	focus       overviewFocus
 	windowIdx   int
 	nodeOverlay bool
 	autoScaleY  bool
@@ -127,6 +139,7 @@ func NewOverviewPageWithOptions(mode string, showAll bool, nodeCols, podCols []s
 	}
 	return &OverviewPage{
 		mode:         m,
+		focus:        focusHotspots,
 		autoScaleY:   true,
 		nodeTable:    newNodeTableModel(showAll, nodeCols, nodeSortCol, nodeSortAsc),
 		podTable:     newPodTableModel(showAll, podCols, podSortCol, podSortAsc),
@@ -332,6 +345,43 @@ func (p *OverviewPage) SnapAnimations() {
 	}
 }
 
+func (p *OverviewPage) focusOrder() []overviewFocus {
+	if p.hasNetDisk {
+		return []overviewFocus{focusHotspots, focusPSI, focusCPU, focusMem, focusNet, focusDisk}
+	}
+	return []overviewFocus{focusHotspots, focusPSI, focusCPU, focusMem}
+}
+
+func (p *OverviewPage) cycleFocus(delta int) {
+	order := p.focusOrder()
+	idx := 0
+	for i, f := range order {
+		if f == p.focus {
+			idx = i
+			break
+		}
+	}
+	idx = (idx + delta + len(order)) % len(order)
+	p.focus = order[idx]
+}
+
+func (p *OverviewPage) activateFocusedPanel() tea.Cmd {
+	switch p.focus {
+	case focusPSI:
+		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownPressure} }
+	case focusCPU:
+		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownCPU} }
+	case focusMem:
+		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownMemory} }
+	case focusNet:
+		return func() tea.Msg { return SwitchTabMsg{TabID: "network"} }
+	case focusDisk:
+		return func() tea.Msg { return SwitchTabMsg{TabID: "storage"} }
+	default:
+		return p.openSelectedHotspot()
+	}
+}
+
 func (p *OverviewPage) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	if !p.IsEditing() && (msg.String() == "v" || msg.String() == "V") {
 		if p.metricsNone {
@@ -352,11 +402,20 @@ func (p *OverviewPage) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 	}
 
 	switch msg.String() {
+	case "tab":
+		p.cycleFocus(1)
+		return true, nil
+	case "shift+tab":
+		p.cycleFocus(-1)
+		return true, nil
 	case "c":
+		p.focus = focusCPU
 		return true, func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownCPU} }
 	case "m":
+		p.focus = focusMem
 		return true, func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownMemory} }
 	case "p":
+		p.focus = focusPSI
 		return true, func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownPressure} }
 	case "t":
 		p.windowIdx = (p.windowIdx + 1) % len(overviewTimeWindows)
@@ -368,17 +427,19 @@ func (p *OverviewPage) HandleKey(msg tea.KeyPressMsg) (bool, tea.Cmd) {
 		p.nodeOverlay = !p.nodeOverlay
 		return true, nil
 	case "up", "k":
+		p.focus = focusHotspots
 		if p.hotspotIdx > 0 {
 			p.hotspotIdx--
 		}
 		return true, nil
 	case "down", "j":
+		p.focus = focusHotspots
 		if p.hotspotIdx < len(p.hotspots)-1 {
 			p.hotspotIdx++
 		}
 		return true, nil
 	case "enter":
-		if cmd := p.openSelectedHotspot(); cmd != nil {
+		if cmd := p.activateFocusedPanel(); cmd != nil {
 			return true, cmd
 		}
 		return true, nil
@@ -500,6 +561,7 @@ func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
 
 	switch {
 	case lay.hotRect.Contains(x, y):
+		p.focus = focusHotspots
 		// CompactHeader table occupies row 0 inside border, so data rows start at relY >= 2.
 		bodyH := max(1, lay.hotRect.H-3)
 		start := p.hotspotScrollStart(bodyH)
@@ -517,14 +579,19 @@ func (p *OverviewPage) HandleMouseClick(x, y, bodyW, bodyH int) tea.Cmd {
 			}
 		}
 	case lay.cpuRect.Contains(x, y):
+		p.focus = focusCPU
 		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownCPU} }
 	case lay.memRect.Contains(x, y):
+		p.focus = focusMem
 		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownMemory} }
 	case lay.psiRect.Contains(x, y):
+		p.focus = focusPSI
 		return func() tea.Msg { return OpenBreakdownMsg{Kind: BreakdownPressure} }
 	case lay.netRect.Contains(x, y):
+		p.focus = focusNet
 		return func() tea.Msg { return SwitchTabMsg{TabID: "network"} }
 	case lay.diskRect.Contains(x, y):
+		p.focus = focusDisk
 		return func() tea.Msg { return SwitchTabMsg{TabID: "storage"} }
 	case lay.summaryRect.Contains(x, y):
 		// Signal pills sit on inner row 2 (y == summaryRect.Y + 3).
@@ -616,13 +683,22 @@ func (p *OverviewPage) KeyHints() []bt.KeyHint {
 	if p.autoScaleY {
 		scaleLbl = "autoY"
 	}
+	enterLbl := "inspect"
+	switch p.focus {
+	case focusCPU, focusMem, focusPSI:
+		enterLbl = "breakdown"
+	case focusNet:
+		enterLbl = "network"
+	case focusDisk:
+		enterLbl = "storage"
+	}
 	return []bt.KeyHint{
+		{Key: "tab", Label: "pane"},
+		{Key: "↵", Label: enterLbl},
 		{Key: "v", Label: "tables"},
-		{Key: "c/m/p", Label: "detail"},
 		{Key: "t", Label: overviewTimeWindows[p.windowIdx].label},
 		{Key: "y", Label: scaleLbl},
 		{Key: "g", Label: "nodes"},
-		{Key: "↵", Label: "inspect"},
 	}
 }
 
@@ -1201,6 +1277,7 @@ func (p *OverviewPage) renderCPUPanel(theme bt.Theme, w, h int, snap *snapshot.S
 		FooterRight: fmt.Sprintf("throt %.1f%%", clusterCFSThrottlePct(snap)),
 		Width:       w,
 		Height:      h,
+		Focused:     p.focus == focusCPU,
 	}, chart)
 }
 
@@ -1257,6 +1334,7 @@ func (p *OverviewPage) renderMemPanel(theme bt.Theme, w, h int, snap *snapshot.S
 		FooterRight: fmt.Sprintf("OOMs %d", s.OOMKillCount),
 		Width:       w,
 		Height:      h,
+		Focused:     p.focus == focusMem,
 	}, chart)
 }
 
@@ -1284,6 +1362,7 @@ func (p *OverviewPage) renderNetPanel(theme bt.Theme, w, h int, snap *snapshot.S
 		FooterLeft: footerLeft,
 		Width:      w,
 		Height:     h,
+		Focused:    p.focus == focusNet,
 	}, chart)
 }
 
@@ -1310,6 +1389,7 @@ func (p *OverviewPage) renderDiskPanel(theme bt.Theme, w, h int, snap *snapshot.
 		FooterRight: footerRight,
 		Width:       w,
 		Height:      h,
+		Focused:     p.focus == focusDisk,
 	}, chart)
 }
 
@@ -1338,6 +1418,7 @@ func (p *OverviewPage) renderPSIPanel(theme bt.Theme, w, h int, snap *snapshot.S
 		RightTitle: nodeLbl,
 		Width:      w,
 		Height:     h,
+		Focused:    p.focus == focusPSI,
 	}, strings.Join(rows, "\n"))
 }
 
@@ -1405,7 +1486,7 @@ func (p *OverviewPage) renderHotspotsPanel(theme bt.Theme, w, h int) string {
 		Width:         innerW,
 		Height:        innerH,
 		Selected:      p.hotspotIdx,
-		Focused:       true,
+		Focused:       p.focus == focusHotspots,
 		SortCol:       -1,
 		CompactHeader: true,
 		EmptyText:     "No active hotspots",
@@ -1429,7 +1510,7 @@ func (p *OverviewPage) renderHotspotsPanel(theme bt.Theme, w, h int) string {
 		RightTitle: rightTitle,
 		Width:      w,
 		Height:     h,
-		Focused:    true,
+		Focused:    p.focus == focusHotspots,
 	}, tbl)
 }
 
